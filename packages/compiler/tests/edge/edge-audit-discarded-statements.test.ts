@@ -2,12 +2,14 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { initK12 } from "@qinit/core";
 import { DiagnosticSeverity } from "../../src/shared/enums";
-import { edgeClangRunner, edgeCompiler } from "../support/edge-compile";
+import { toolchainTest, wasiToolchain } from "../support/container-toolchains";
+import { edgeClangRunner, edgeCompiler, edgeRunner } from "../support/edge-compile";
 import { HAS_CORE } from "../../../../test-utils/paths";
 
 const compile = edgeCompiler("DiscardEdge");
-// clang builds every kept row too and the two states must match, so a pinned value is also what C++ gives.
-const compileAndRun = edgeClangRunner("DiscardEdge");
+const compileAndRun = edgeRunner("DiscardEdge");
+// where the wasi sdk is installed clang builds the row too and the two states must match, so a pinned value is also what C++ gives.
+const runWithClang = edgeClangRunner("DiscardEdge");
 
 const MEMBERS = `
   struct Pair { uint64 first; uint64 second; };
@@ -94,15 +96,15 @@ describe.skipIf(!HAS_CORE)("edge audit — discarded statements", () => {
         await initK12();
     });
 
-    for (const [name, [body, expected]] of Object.entries(KEPT)) {
+    const rows = [...Object.entries(KEPT), ...Object.entries(TAILS).map(([name, row]): [string, [string, bigint]] => [`copyToBuffer: ${name}`, row])];
+
+    for (const [name, [body, expected]] of rows) {
         test(name, async () => {
             expect(await compileAndRun(wrap(body))).toBe(expected);
         });
-    }
 
-    for (const [name, [body, expected]] of Object.entries(TAILS)) {
-        test(`copyToBuffer: ${name}`, async () => {
-            expect(await compileAndRun(wrap(body))).toBe(expected);
+        toolchainTest(`${name}, as clang builds it`, wasiToolchain(), async () => {
+            expect(await runWithClang(wrap(body))).toBe(expected);
         });
     }
 
