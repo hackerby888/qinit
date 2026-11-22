@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { jsonToInputFormat, encodeInputJson, encodeInputFormat, decodeAbi, decodedAbiToJson, hasOverlappingAbiType, zeroInputFormat } from "../../src/abi";
+import { jsonToInputFormat, encodeInputJson, encodeInputFormat, encodeInputFormatAs, decodeAbi, decodedAbiToJson, hasOverlappingAbiType, zeroInputFormat } from "../../src/abi";
 import { callFunction } from "../../src/call";
 import { linkedListGeometry } from "../../src/qpi-layout";
 import { AbiScalarKind, AbiTypeKind, type AbiStruct, type AbiType } from "../../src/contract-idl";
@@ -92,8 +92,18 @@ test("jsonToInputFormat: null/undefined value throws", () => {
     expect(() => jsonToInputFormat([{ name: "v", type: "uint64" }], { v: null })).toThrow(/missing value/);
 });
 
-test("jsonToInputFormat: extra JSON keys are ignored (only declared fields used)", () => {
-    expect(jsonToInputFormat([{ name: "a", type: "uint64" }], { a: 1, unrelated: 99 })).toBe("1uint64");
+// an extra key used to be dropped, so a value the caller believed was sent never was.
+test("a key no field has is refused on both json paths, at every depth, before the missing field it stands for", async () => {
+    expect(() => jsonToInputFormat([{ name: "a", type: "uint64" }], { a: 1, unrelated: 99 })).toThrow("unknown input field 'unrelated' — the fields are: a");
+    expect(() => jsonToInputFormat([{ name: "amount", type: "uint64" }], { amout: 1 })).toThrow("unknown input field 'amout' — the fields are: amount");
+
+    const pair = named(["a", u8], ["inner", named(["b", u8])]);
+    expect(() => jsonToInputFormat(pair, { a: 1, inner: { b: 2 }, c: 3, d: 4 })).toThrow("unknown input fields 'c', 'd' — the fields are: a, inner");
+    await expect(encodeInputJson(pair, { a: 1, inner: { b: 2, extra: 0 } })).rejects.toThrow("unknown input field 'extra' — the fields are: b");
+
+    // the positional form names no field, and the exact keys still encode.
+    expect(jsonToInputFormat(pair, [1, [2]])).toBe("1uint8, { 2uint8 }");
+    expect([...(await encodeInputJson(pair, { a: 1, inner: { b: 2 } }))]).toEqual([1, 2]);
 });
 
 test("encodeInputJson: a bad id surfaces the encode-time validation error", async () => {
@@ -621,6 +631,8 @@ test("opaque container raw inputs are rejected", async () => {
         const expected = new RegExp(`${names[container.kind]} input is not supported`);
         await expect(encodeInputJson(container, raw)).rejects.toThrow(expected);
         expect(() => jsonToInputFormat(container, raw)).toThrow(expected);
+        // --in took the raw bytes --args refused.
+        await expect(encodeInputFormatAs(container, `[${container.size}; 0uint8 ×${container.size}]`)).rejects.toThrow(expected);
     }
 });
 
@@ -636,6 +648,7 @@ test("a forbidden container is rejected however deeply an input buries it", asyn
 
     expect(() => jsonToInputFormat(buried, value)).toThrow("LinkedList input is not supported");
     await expect(encodeInputJson(buried, value)).rejects.toThrow("LinkedList input is not supported");
+    await expect(encodeInputFormatAs(buried, "0uint8, [2; { 0uint8, 0uint8 }, { 0uint8, 0uint8 }]")).rejects.toThrow("LinkedList input is not supported");
 });
 
 test("an array of BitArrays keeps each one LSB-first in its own words", async () => {

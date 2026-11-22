@@ -91,8 +91,18 @@ function structValues(type: AbiStruct, value: any): any[] {
     if (value === null || typeof value !== "object") {
         throw new Error(`struct '${type.name ?? type.format}' needs a JSON object`);
     }
-    throwMissingFields(type.fields.map((field) => field.name).filter((name) => !(name in value)));
+    const names = type.fields.map((field) => field.name);
+    throwUnknownFields(names, value);
+    throwMissingFields(names.filter((name) => !(name in value)));
     return type.fields.map((field) => value[field.name]);
+}
+
+// a key no field has is a value the caller believes was sent; it comes first, since a misspelled name is also a missing one.
+function throwUnknownFields(names: readonly string[], value: object): void {
+    const unknown = Object.keys(value).filter((key) => !names.includes(key));
+    if (unknown.length) {
+        throw new Error(`unknown input field${unknown.length > 1 ? "s" : ""} ${unknown.map((key) => `'${key}'`).join(", ")} — the fields are: ${names.join(", ") || "none"}`);
+    }
 }
 
 // every missing field at once: an input of fifty fields is fixed in one pass, not fifty.
@@ -452,7 +462,9 @@ export function jsonToInputFormat(fields: InputFields, json: any): string {
         return fields.fields.map((field, index) => typedJsonValueToInputFormat(field.type, values[index])).join(", ");
     }
     if (!Array.isArray(json)) {
-        throwMissingFields(fields.map((f) => f.name).filter((name) => json == null || !(name in json)));
+        const names = fields.map((f) => f.name);
+        if (json !== null && typeof json === "object") throwUnknownFields(names, json);
+        throwMissingFields(names.filter((name) => json == null || !(name in json)));
     }
     const arr = Array.isArray(json) ? json : fields.map((f) => json[f.name]);
     return fields.map((f, i) => jsonValueToInputFormat(f.type, arr[i])).join(", ");
@@ -629,6 +641,7 @@ function parseInputToken(tok: string): InputFormatNode {
 
 // Value text -> bytes checked against an entry's schema and written at its offsets, e.g. "1uint32" for a uint64 field is refused.
 export async function encodeInputFormatAs(type: AbiType, inputFormat: string): Promise<Uint8Array> {
+    rejectComplexInput(type);
     const root = parseInputFormat(inputFormat);
     const node = type.kind === AbiTypeKind.STRUCT ? unwrapInputBraces(root, type) : root.items.length === 1 ? root.items[0] : root;
     const bytes = new Uint8Array(type.size);
@@ -688,7 +701,7 @@ async function writeInputNode(view: DataView, offset: number, type: AbiType, nod
             return;
         }
         default:
-            // Bit arrays are spelled as their physical words and containers have no value dialect, so those keep the spelling's bytes, checked only for size.
+            // a bit array is spelled as its physical words, so it keeps the spelling's bytes, checked only for size; containers were refused on entry.
             await writeRawInputNode(view, offset, type, node, path);
     }
 }
