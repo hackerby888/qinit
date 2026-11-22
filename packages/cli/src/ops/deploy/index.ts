@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { readFileSync, statSync } from "node:fs";
 import { buildContractWithClang, type ContractBuildResult, type ContractIdl } from "@qinit/build";
 import { loadQpiHeader } from "@qinit/compiler";
@@ -6,6 +6,7 @@ import { LiteRpc, k12Hex, type DeployOutcome, type NodeBackendIdentity } from "@
 import { encodeDeploy, LITE_TX, resolveDeploymentSlot, TX_TICK_OFFSET } from "@qinit/proto";
 import { DEFAULT_COMPILER_BACKEND, savedCompilerBackend, type CompilerBackend } from "../../config";
 import { buildContractWithTypeScript } from "../typescript-build";
+import { DEFAULT_CLIENTS_DIR, staleClientNote } from "../../contracts/generated-client";
 import { saveContractIdl } from "../../contracts/idl-file";
 import { resolveNodeCallees } from "../../contracts/callees";
 import { parseContractSlot } from "../../contracts/registry";
@@ -493,6 +494,10 @@ async function runDeployment(options: DeployOpts, rpc: LiteRpc, staging: Staging
         }
 
         saveIdl();
+        const staleClient = build.idl ? staleClientNote(join(DEFAULT_CLIENTS_DIR, `${options.name}.ts`), build.idl, slot) : null;
+        if (staleClient) {
+            emit({ topic: "client", note: staleClient });
+        }
         if (constructed) {
             emit({
                 step: "confirm",

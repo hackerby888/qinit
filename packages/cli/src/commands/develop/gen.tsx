@@ -9,6 +9,7 @@ import { loadConfig, projectContractName, projectContractPath, resolveCoreDir } 
 import { Header, Panel, KV, theme } from "../../ui";
 import { output, type CommandArguments } from "../../args";
 import { parseContractSlot } from "../../contracts/registry";
+import { DEFAULT_CLIENTS_DIR } from "../../contracts/generated-client";
 import { loadContractIdlFile } from "../../contracts/idl-file";
 
 function deployedSlot(name: string): number | undefined {
@@ -61,7 +62,7 @@ export function Gen({ commandArgs }: { commandArgs: CommandArguments }) {
             });
             // Emit a SELF-CONTAINED client: it pulls LiteRpc/codec from a sibling runtime.ts, not the unpublished @qinit/* packages, so it works outside.
             const ts = generateClient(idl, slot, { runtimeImport: "./runtime" });
-            const outDir = resolve(commandArgs.get("out") ?? "dist/clients");
+            const outDir = resolve(commandArgs.get("out") ?? DEFAULT_CLIENTS_DIR);
             mkdirSync(outDir, { recursive: true });
             writeFileSync(join(outDir, "runtime.ts"), testRuntimeSource);
             const file = join(outDir, `${name}.ts`);

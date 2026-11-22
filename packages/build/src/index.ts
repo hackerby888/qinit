@@ -30,6 +30,6 @@ export { resolveContracts, SYSTEM_SOURCE_DIRNAME } from "./contracts/project-dep
 export type { CalleeInput, ResolvedContract, ResolveContractsOptions } from "./contracts/project-dependencies";
 export { assignSlots } from "./contracts/project-slots";
 export type { SlotAssignment, ProjectSlotLayout, SlotInput } from "./contracts/project-slots";
-export { generateClient } from "./generate/client";
+export { clientIdlDigest, generateClient } from "./generate/client";
 export { genStdGtest } from "./generate/std-gtest";
 export { testRuntimeSource } from "./generate/test-scaffold";
