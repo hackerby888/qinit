@@ -886,6 +886,10 @@ source + resolved qpi.h
   -> dist/clients/runtime.ts + <Name>.ts
 ```
 
+The client holds its slot and entry layouts as literals. A later `qinit deploy`
+compares `dist/clients/<Name>.ts` with what it deployed and notes when the file
+is out of date; run `qinit gen` again.
+
 `verify` locates `contractverify`, prepares the selected contract and callee
 allow-list, then invokes the external verifier. Tool lookup is:
 
@@ -1121,12 +1125,12 @@ inputs and outputs, matching the QPI restriction that only integers, `bit`, `id`
 
 ```text
 --args JSON or --in format
-  -> encodeInputJson() or encodeInputFormat()
+  -> encodeInputJson() or encodeInputFormatAs()   (encodeInputFormat() when no IDL is known)
   -> callFunction()
   -> LiteRpc.querySmartContract()
   -> POST /live/v1/querySmartContract
   -> decodeAbi()
-  -> valueText()
+  -> abiValueText()   (valueText() with --out)
   -> terminal
 ```
 
@@ -1272,7 +1276,7 @@ is no source, decoded state fails even if `qinit.idl.json` exists.
 
 ### Step 2: derive the IDL layout
 
-[`readState()`](../packages/cli/src/trace/format.ts) calls:
+[`readState()`](../packages/cli/src/trace/state-read.ts) calls:
 
 ```ts
 extractIdl(source, name, {

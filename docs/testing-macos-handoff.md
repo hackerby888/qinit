@@ -27,7 +27,7 @@ More has run on macOS than the docs suggest. Do not spend cells re-establishing 
 |---|---|---|
 | Node built and smoked on `macos-14` (Apple silicon) and `macos-15-intel` | core-lite `.github/workflows/dynamic-contracts.yml:30-37`, run of 2026-09-04 (`qinit-v0.0.47`) | the node builds with Xcode clang on both architectures |
 | Qinit built from source on those runners and run against that node | same workflow `:486-517`; `scripts/core-compat/core-smoke.ts:92-165` | `smoke`, `node run --runtime core`, `doctor`, the TypeScript+clang × simulator/core QPI matrix ("QPI MATRIX OK"), `qinit test --runtime core --compiler clang` on `DigestProbe`, `state --digest`, `node stop` — all green; state digest identical to Linux and Windows |
-| `bun test` from source on `macos-14` | qinit `.github/workflows/test.yml:78` (`lint-test`) | the unit suite passes with the same counts as Ubuntu; everything needing a WASI SDK or a node **skips** there |
+| `bun test` from source on `macos-15` (`macos-14` until that runner was retired) | qinit `.github/workflows/test.yml:86` (`lint-test`) | the unit suite passes with the same counts as Ubuntu; everything needing a WASI SDK or a node **skips** there |
 | WASI SDK fetched, extracted and used on both Mac architectures | `wasi-sdk.ts:10-17`; the smoke's `doctor` line resolved to `~/.cache/qinit/wasi-sdk/wasi-sdk-29.0-<arch>-macos/bin/clang++` | the managed download and the bsdtar extraction work on both arches |
 
 **Never run by anyone, on any Mac** (this is the new ground):

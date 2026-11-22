@@ -109,7 +109,7 @@ the resulting contract metadata is:
 
 ```ts
 {
-  version: 4,
+  version: 5,
   name: "IdlEdge",
   slot: 27,
   state: {
@@ -142,13 +142,15 @@ the resulting contract metadata is:
   sysprocMask: 5,
   enums: [],
   logs: [],
+  cheats: [],
   dependencies: []
 }
 ```
 
-IDL v4 identifies `BitArray` and `LinkedList` as first-class ABI types. Existing
-v3 artifacts are rejected deliberately; regenerate `qinit.idl.json` and typed
-clients with the current Qinit before using them.
+IDL v4 identifies `BitArray` and `LinkedList` as first-class ABI types, and v5
+adds `cheats`, the contract's `CC_PRINT` sites. An artifact of another version is
+rejected deliberately; regenerate `qinit.idl.json` and typed clients with the
+current Qinit before using them.
 
 ## 1. Public compiler entrypoint
 
