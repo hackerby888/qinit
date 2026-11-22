@@ -2,7 +2,6 @@
 import {
     LiteRpc,
     buildSignedTx,
-    broadcastTx,
     deriveIdentity,
     hexToBytes,
     type BroadcastResult,
@@ -184,7 +183,7 @@ async function broadcastAndConfirm(buildTx: TransactionBuilder, opts: SubmitOpti
 
     for (let attempt = 0; ; attempt++) {
         const tx = await buildTx(tick);
-        const broadcast = await broadcastTx(tx.bytes, opts.rpcBaseUrl);
+        const broadcast = await rpc.broadcastTx(tx.bytes);
         const result = { ...broadcast, txId: tx.id, tick };
         if (!broadcast.ok && staleRetries < STALE_TICK_RETRIES && STALE_TICK.test(broadcast.message ?? "")) {
             staleRetries++;

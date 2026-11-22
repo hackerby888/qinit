@@ -119,6 +119,35 @@ const transfer = (rpc: LiteRpc) =>
         confirmTimeoutMs: 2000,
     });
 
+// the reads followed the rpc object while the broadcast followed rpcBaseUrl, so a client given only { rpc } sent its transaction to the default node.
+test("a transaction is broadcast to the node the rpc object reads from", async () => {
+    const broadcastHosts: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+        const target = new URL(String(url));
+
+        if (target.pathname === "/live/v1/broadcast-transaction") {
+            broadcastHosts.push(target.host);
+            return new Response(JSON.stringify({ peersBroadcasted: 1, transactionId: "tx1" }));
+        }
+        return new Response(JSON.stringify({ code: 404 }), { status: 404 });
+    }) as typeof fetch;
+
+    try {
+        await sendTransfer({
+            seed: "a".repeat(55),
+            destination: new Uint8Array(32),
+            amount: 0,
+            rpcBaseUrl: "http://default-node",
+            rpc: new LiteRpc("http://chosen-node"),
+            tick: 108,
+            confirm: false,
+        });
+        expect(broadcastHosts).toEqual(["chosen-node"]);
+    } finally {
+        globalThis.fetch = realFetch;
+    }
+});
+
 test("a transaction the node processed without including is signed again for a later tick", async () => {
     const node = fakeNode([{ found: false }, { found: true }]);
 
