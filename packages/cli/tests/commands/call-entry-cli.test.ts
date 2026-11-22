@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EngineServer } from "@qinit/engine/server";
 import { deriveIdentity, initK12 } from "@qinit/core";
-import { loadWasmFixture, loadWasmFixtureIdl } from "../../../../test-utils/wasm-fixtures";
+import { loadWasmFixture, loadWasmFixtureIdl, wasmFixtureManifest, type WasmFixtureName } from "../../../../test-utils/wasm-fixtures";
 import { saveContractIdl } from "../../src/contracts/idl-file";
 
 const SLOT = 28;
@@ -16,18 +16,23 @@ beforeAll(async () => {
     await initK12();
 });
 
-async function boot() {
+// a fixture is compiled for one slot; `env` lets a case hide the core checkout, whose catalog would lend a slot a system contract's source.
+async function boot(options: { fixture?: WasmFixtureName; idl?: boolean; env?: Record<string, string> } = {}) {
+    const fixture = options.fixture ?? "Counter";
+    const slot = wasmFixtureManifest[fixture].slot;
     const server = new EngineServer();
-    server.engine.deploy(SLOT, await loadWasmFixture("Counter"), "Counter");
+    server.engine.deploy(slot, await loadWasmFixture(fixture), fixture);
     server.engine.fund((await deriveIdentity(SEED)).identity, 50n);
     const handle = await server.start(0);
     const cwd = mkdtempSync(join(tmpdir(), "qinit-call-entry-"));
-    saveContractIdl(SLOT, await loadWasmFixtureIdl("Counter"), join(cwd, "qinit.idl.json"));
+    if (options.idl !== false) {
+        saveContractIdl(slot, await loadWasmFixtureIdl(fixture), join(cwd, "qinit.idl.json"));
+    }
 
     const run = async (...args: string[]) => {
         const child = Bun.spawn([process.execPath, cli, "call", ...args, "--rpc", handle.rpcBaseUrl], {
             cwd,
-            env: { ...process.env, QINIT_NO_UPDATE: "1" },
+            env: { ...process.env, QINIT_NO_UPDATE: "1", ...options.env },
             stdout: "pipe",
             stderr: "pipe",
         });
@@ -39,7 +44,7 @@ async function boot() {
         rmSync(cwd, { recursive: true, force: true });
     };
 
-    return { run, stop };
+    return { run, stop, slot, cwd };
 }
 
 // A typo in an entry name used to be blamed on a missing IDL, sending the developer to rebuild instead of fixing the name.
@@ -113,3 +118,42 @@ test("a processed tx to an unregistered proc number that carries an amount is ok
         stop();
     }
 }, 60_000);
+
+// with no schema the bytes went out as typed, and the engine zero-filled or cut whatever did not fit.
+test("with no IDL, an input of another size than the node registered is refused", async () => {
+    const hidden = mkdtempSync(join(tmpdir(), "qinit-call-entry-nocore-"));
+    const { run, stop, slot } = await boot({ idl: false, env: { QINIT_CORE: "", QINIT_CACHE: hidden } });
+    try {
+        const wide = await run("--fn", String(slot), "1", "--in", "5uint64", "--out", "uint64");
+        expect(wide.code, wide.stdout).toBe(1);
+        expect(wide.stdout).toContain(`bad input: encodes to 8 bytes, the node registered fn ${slot}/1 with 1`);
+
+        // the negative row: the size the node registered still goes through.
+        const exact = await run("--fn", String(slot), "1", "--out", "uint64");
+        expect(exact.code, exact.stdout).toBe(0);
+    } finally {
+        stop();
+        rmSync(hidden, { recursive: true, force: true });
+    }
+}, 60_000);
+
+// the wizard never offered a notification, while the one-shot form sent a transaction that stood in for the oracle.
+test("a notification is refused as a procedure, by name and by number", async () => {
+    const { run, stop, slot } = await boot({ fixture: "OracleInline" });
+    try {
+        const notification = (await loadWasmFixtureIdl("OracleInline")).procedures.find((entry) => entry.notification)!;
+
+        for (const entry of [notification.name, String(notification.inputType)]) {
+            const refused = await run("--proc", String(slot), entry, "--no-settle");
+            expect(refused.code, refused.stdout).toBe(1);
+            // the panel wraps the line, so only its start is one piece.
+            expect(refused.stdout).toContain(`${notification.name} is an oracle notification on contract ${slot}`);
+        }
+
+        // the negative row: an ordinary procedure of the same contract is not mistaken for one.
+        const query = await run("--proc", String(slot), "Query", "--no-settle");
+        expect(query.stdout).not.toContain("oracle notification");
+    } finally {
+        stop();
+    }
+}, 90_000);

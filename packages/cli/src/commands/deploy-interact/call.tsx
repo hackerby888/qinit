@@ -356,6 +356,10 @@ function CallOneShot({
                     }
                     entry = entryIdl.inputType;
                 }
+                // the node dispatches a notification with the oracle's reply; a transaction there would stand in for the oracle.
+                if (mode === "proc" && entryIdl?.notification) {
+                    throw new Error(`${entryIdl.name} is an oracle notification on contract ${idx}: the node calls it, a transaction cannot (answer the query with \`qinit oracle resolve\`)`);
+                }
                 // A number the node never registered: a fn read can only be a mistake, a proc is still a tx to send.
                 const registered = mergeContracts(sets).all.find((candidate) => candidate.index === idx);
                 const known = (mode === "fn" ? registered?.functions : registered?.procedures) ?? [];
@@ -404,6 +408,12 @@ function CallOneShot({
                         assertInputSize(entryIdl.input, input, `${mode} ${idx}/${entry}`);
                     } catch (size: any) {
                         throw new Error(`bad input: ${size?.message ?? size}`);
+                    }
+                } else {
+                    // no schema: the size the node registered is the only one on record, and the engine zero-fills or cuts an input of another size.
+                    const registeredSize = known.find((candidate) => candidate.inputType === entry)?.inputSize;
+                    if (registeredSize !== undefined && registeredSize !== input.length) {
+                        throw new Error(`bad input: encodes to ${input.length} bytes, the node registered ${mode} ${idx}/${entry} with ${registeredSize}`);
                     }
                 }
 
