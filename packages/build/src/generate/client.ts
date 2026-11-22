@@ -263,7 +263,7 @@ export function generateClient(idl: ContractIdl, index: number, options?: { runt
         }
         lines.push(`    const seed = opts.seed ?? this.seed ?? (await this.rpc.fundedSeed());`);
         lines.push(
-            `    if (!seed) throw new Error("${idl.name}.${entry.name}: no signing seed — pass { seed }, construct ${idl.name} with { seed }, or set QINIT_SEED");`,
+            `    if (!seed) throw new Error("${idl.name}.${entry.name}: no signing seed — pass { seed } or construct ${idl.name} with { seed }; this node hands out no funded development seed");`,
         );
         lines.push(`    const ti = (await this.rpc.tickInfo()) as { tick?: number };`);
         lines.push(
