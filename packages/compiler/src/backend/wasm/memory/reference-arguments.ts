@@ -1,9 +1,14 @@
-// A scalar in a wasm local has no address, so a `T&` parameter gets a scratch copy — correct only if
-// the copy is read back after the call. Shared here so every call path applies the same rule.
-import { AstKind, UnaryOp, WatNodeType } from "../../../shared/enums";
+// a scalar in a wasm local has no address, so a `T&` or `T*` parameter gets a scratch slot: copied in at the call and read back after it at the local's own width.
+// shared here so every call path applies the same rule.
+import { AstKind, CAST_TEMPLATE_NAMES, UnaryOp, WatNodeType } from "../../../shared/enums";
 import type { Expression } from "../../../ast";
 import { FunctionEmissionContext } from "../types";
 import * as watIr from "../wat-ir";
+
+// the slots one call hands out, by local: the address passed, the copy-in run at the call and the read-back run after it.
+export type ReferenceSpills = Map<string, { addr: string; storeIn: string; writeBack: string }>;
+
+type Identifier = Expression & { kind: AstKind.IDENTIFIER };
 
 /** Whether `name` is a scalar in a wasm local — a body local or by-value parameter. Those have no
  *  address; an address-passed parameter already has one to hand out. */
@@ -13,34 +18,107 @@ export function isScalarValueSlot(context: FunctionEmissionContext, name: string
     return !!parameter && !parameter.isAddr && parameter.wasmType === WatNodeType.I64;
 }
 
-/** `&x` and `(x)` reach the same storage as a bare `x`. */
-function underlyingLvalue(expression: Expression): Expression {
-    let source = expression;
-    while (source.kind === AstKind.PAREN || (source.kind === AstKind.UNARY_OP && source.operator === UnaryOp.ADDRESS_OF)) {
-        source = source.kind === AstKind.PAREN ? source.expression : source.argument;
-    }
-    return source;
+function pointerCastOperand(expression: Expression): Expression | null {
+    if (expression.kind === AstKind.C_CAST && expression.type.kind === AstKind.POINTER) return expression.expression;
+
+    const spelledAsTemplate = expression.kind === AstKind.TEMPLATE_CALL && expression.callee.kind === AstKind.IDENTIFIER && CAST_TEMPLATE_NAMES.has(expression.callee.name);
+
+    return spelledAsTemplate && expression.templateArguments[0]?.kind === AstKind.POINTER ? (expression.callArguments[0] ?? null) : null;
 }
 
-/** Spill a wasm-local scalar to scratch so a mutable reference can point at it. Returns the address to
- *  pass and the write-back line, which the caller must emit after the call; null when it has an address. */
-export function spillForMutableReference(context: FunctionEmissionContext, argument: Expression): { addr: string; writeBack: string } | null {
-    const source = underlyingLvalue(argument);
-    if (source.kind !== AstKind.IDENTIFIER || !isScalarValueSlot(context, source.name)) return null;
+// `x` and `(x)` name the variable.
+function namedVariable(expression: Expression): Identifier | null {
+    if (expression.kind === AstKind.PAREN) return namedVariable(expression.expression);
+
+    return expression.kind === AstKind.IDENTIFIER ? expression : null;
+}
+
+// `&x` names it too, also through a pointer cast; `(T*)x` without the `&` is a number used as an address and names nothing.
+function addressedVariable(expression: Expression): Identifier | null {
+    if (expression.kind === AstKind.PAREN) return addressedVariable(expression.expression);
+    if (expression.kind === AstKind.UNARY_OP && expression.operator === UnaryOp.ADDRESS_OF) return namedVariable(expression.argument);
+
+    const castOperand = pointerCastOperand(expression);
+
+    return castOperand ? addressedVariable(castOperand) : null;
+}
+
+// the variables an lvalue expression can end up naming: `++x`, `x = v`, `c ? a : b`.
+function lvalueRoots(expression: Expression): Identifier[] {
+    switch (expression.kind) {
+        case AstKind.PAREN:
+            return lvalueRoots(expression.expression);
+        case AstKind.IDENTIFIER:
+            return [expression];
+        case AstKind.PREFIX_OP:
+            return lvalueRoots(expression.argument);
+        case AstKind.ASSIGN:
+            return lvalueRoots(expression.left);
+        case AstKind.TERNARY:
+            return [...lvalueRoots(expression.then), ...lvalueRoots(expression.else_)];
+        case AstKind.UNARY_OP:
+            return expression.operator === UnaryOp.ADDRESS_OF ? lvalueRoots(expression.argument) : [];
+        default:
+            return [];
+    }
+}
+
+// the scalar local an argument hands to a mutable reference or pointer, or null when it names none.
+function spilledVariable(context: FunctionEmissionContext, argument: Expression): Identifier | null {
+    const source = namedVariable(argument) ?? addressedVariable(argument);
+
+    return source && isScalarValueSlot(context, source.name) ? source : null;
+}
+
+export function scalarLocalNamedBy(context: FunctionEmissionContext, expression: Expression): string | null {
+    return spilledVariable(context, expression)?.name ?? null;
+}
+
+// one slot per local per call, since two references to it name one object; null when the argument is no scalar local.
+export function spillForMutableReference(context: FunctionEmissionContext, argument: Expression, spills: ReferenceSpills): string | null {
+    const source = spilledVariable(context, argument);
+
+    if (!source) {
+        // `f(++x)` binds the reference to x after the increment; the slot model has no place to run that between copy-in and call.
+        const changed = lvalueRoots(argument).find((root) => isScalarValueSlot(context, root.name));
+        if (changed) throw new Error(`cannot bind a mutable reference to an expression that changes or selects '${changed.name}'; pass the variable itself`);
+
+        return null;
+    }
+
+    const known = spills.get(source.name);
+    if (known) return known.addr;
 
     const slot = context.lowering.allocateScratchSlotNode(context, 8);
-    context.lines.push(`    ${watIr.serializeWatNode(watIr.rawStore("i64.store", null, slot, context.lowering.lowerValueExpression(context, source)))}`);
-    return {
+    const readBack = context.lowering.narrowLocalValue(context, source.name, watIr.rawLoad("i64.load", null, slot));
+    const spill = {
         addr: watIr.serializeWatNode(slot),
-        writeBack: `    ${context.lowering.setLocal(context, source.name, watIr.rawLoad("i64.load", null, slot))}`,
+        storeIn: watIr.serializeWatNode(watIr.rawStore("i64.store", null, slot, context.lowering.lowerValueExpression(context, source))),
+        writeBack: context.lowering.setLocal(context, source.name, readBack),
     };
+
+    spills.set(source.name, spill);
+    return spill.addr;
 }
 
-/** Whether a parameter is a mutable reference to a scalar — the case needing a spill. A scalar passed by
- *  address can only be that: a `const T&` to a scalar goes by value and never sets `isAddr`. */
-export function isMutableScalarReference(context: FunctionEmissionContext, parameter: { isAddr: boolean; type: Expression | unknown }): boolean {
-    const declared = parameter.type as Parameters<FunctionEmissionContext["programAnalysis"]["isAggregateType"]>[0];
-    if (!parameter.isAddr) return false;
-    if (context.programAnalysis.isAggregateType(declared)) return false;
-    return context.programAnalysis.sizeOfType(declared) <= 8;
+// one expression, so it runs where the caller places it and nowhere when the caller only asked for a type.
+export function callThenWriteBacks(context: FunctionEmissionContext, call: string, result: WatNodeType, spills: ReferenceSpills): string {
+    if (spills.size === 0) return call;
+
+    const before = [...spills.values()].map((spill) => spill.storeIn).join(" ");
+    const after = [...spills.values()].map((spill) => spill.writeBack).join(" ");
+
+    if (result === WatNodeType.VOID) return `(block ${before} ${call} ${after})`;
+
+    const held = result === WatNodeType.I32 ? context.lowering.allocateTemporaryLocalName(context) : context.lowering.newValueTmp(context);
+
+    return `(block (result ${result}) ${before} (local.set $${held} ${call}) ${after} (local.get $${held}))`;
+}
+
+// a line of its own, so the rest of the expression reads the local after the callee wrote it.
+export function aheadOfExpression(context: FunctionEmissionContext, value: string): string {
+    const held = context.lowering.newValueTmp(context);
+
+    context.lines.push(`    (local.set $${held} ${value})`);
+    return `(local.get $${held})`;
 }

@@ -1,11 +1,11 @@
-import { AstKind, UnaryOp, WatNodeType } from "../../../shared/enums";
+import { AstKind, WatNodeType } from "../../../shared/enums";
 import { argumentAddress } from "./call-shape";
 import { compileContainerMethod } from "./containers";
 import { addrIr } from "../memory/memory-operations";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression } from "../../../ast";
 import * as watIr from "../wat-ir";
-import { isScalarValueSlot } from "../memory/reference-arguments";
+import { aheadOfExpression, callThenWriteBacks, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
 export function emitThisCall(
     context: FunctionEmissionContext,
     expression: Expression & {
@@ -70,46 +70,29 @@ export function emitThisCall(
     const methodNameOnly = methodName.startsWith(`${context.thisType.name}::`) ? methodName.slice(context.thisType.name.length + 2) : methodName;
     const cm = compileContainerMethod(context.programAnalysis, context.thisType, methodNameOnly, expression.callArguments.length);
     if (!cm) return null;
-    // Spill scalar locals passed by mutable reference, then write them back.
-    const writeBacks: string[] = [];
+    const spills: ReferenceSpills = new Map();
     const methodArgumentOperands = cm.functionParameters.map((fp, fnParamIndex) => {
         const methodArgument = expression.callArguments[fnParamIndex] ?? fp.defaultValue;
         if (!methodArgument) return fp.isAddr ? "(i32.const 0)" : "(i64.const 0)";
         if (methodArgument.kind === AstKind.NULLPTR_LITERAL) return fp.isAddr ? "(i32.const 0)" : "(i64.const 0)";
         if (!fp.isAddr) return context.lowering.emitValue(context, methodArgument);
+        // a scalar local given to a mutable reference is asked first: emitAddress would answer with a member of the same name.
+        const spilled = fp.readOnlyRef === true ? null : spillForMutableReference(context, methodArgument, spills);
+        if (spilled) return spilled;
         const emittedAddress = context.lowering.emitAddress(context, methodArgument);
         if (emittedAddress) return emittedAddress;
-        // `&x` (pointer out-param) and parens unwrap to the same scalar-local spill as a bare `x`.
-        let argSource: Expression = methodArgument;
-        while (argSource.kind === AstKind.PAREN || (argSource.kind === AstKind.UNARY_OP && argSource.operator === UnaryOp.ADDRESS_OF)) {
-            argSource = argSource.kind === AstKind.PAREN ? argSource.expression : argSource.argument;
-        }
-        const size = context.lowering.allocateScratchSlotNode(context, 8);
-        context.lines.push(`    ${watIr.serializeWatNode(watIr.rawStore("i64.store", null, size, context.lowering.lowerValueExpression(context, argSource)))}`);
-        if (argSource.kind === AstKind.IDENTIFIER && isScalarValueSlot(context, argSource.name)) {
-            writeBacks.push(`    ${context.lowering.setLocal(context, argSource.name, watIr.rawLoad("i64.load", null, size))}`);
-        }
-        return watIr.serializeWatNode(size);
+        // what is left is a value bound to a const reference: the callee reads a copy.
+        const copy = context.lowering.allocateScratchSlotNode(context, 8);
+        context.lines.push(`    ${watIr.serializeWatNode(watIr.rawStore("i64.store", null, copy, context.lowering.lowerValueExpression(context, methodArgument)))}`);
+        return watIr.serializeWatNode(copy);
     });
     const call = `(call ${cm.label} (local.get $this) ${methodArgumentOperands.join(" ")})`;
     if (valueWanted) {
         if (cm.retKind !== WatNodeType.I64) {
             throw new Error(`void or aggregate method ${context.thisType.name}::${methodNameOnly} used as a scalar`);
         }
-        if (!writeBacks.length) return call;
-        const returnScratch = `tmp${context.tmpCount++}`;
-        context.localVars.set(returnScratch, { wasmType: WatNodeType.I64 });
-        context.lines.push(
-            `    ${context.lowering.setLocal(context, returnScratch, watIr.rawWatNode(call, WatNodeType.I64, "unconverted: container method call"))}`,
-        );
-        context.lines.push(...writeBacks);
-        return `(local.get $${returnScratch})`;
+        return spills.size ? aheadOfExpression(context, callThenWriteBacks(context, call, WatNodeType.I64, spills)) : call;
     }
-    context.lines.push(
-        cm.retKind === WatNodeType.I64
-            ? `    ${watIr.serializeWatNode(watIr.operation("drop", watIr.rawWatNode(call, WatNodeType.I64, "unconverted: container method call")))}`
-            : `    ${call}`,
-    );
-    context.lines.push(...writeBacks);
+    context.lines.push(`    ${callThenWriteBacks(context, cm.retKind === WatNodeType.I64 ? `(drop ${call})` : call, WatNodeType.VOID, spills)}`);
     return "";
 }

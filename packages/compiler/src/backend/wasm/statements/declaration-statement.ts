@@ -1,6 +1,7 @@
 import { AstKind, ContainerEmissionMode, WatNodeType } from "../../../shared/enums";
 import { addrIr } from "../memory/memory-operations";
 import { isUint128 } from "../memory/address-resolution";
+import { scalarLocalNamedBy } from "../memory/reference-arguments";
 import { EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { FunctionEmissionContext } from "../types";
 import type { Expression, FunctionDecl, Statement, VariableDecl } from "../../../ast";
@@ -73,6 +74,11 @@ export function emitDeclarationStatement(context: FunctionEmissionContext, state
             // proxy `pv`/`qpi` aliases are already bound as parameters — drop the alias declaration.
             if (context.proxyClass && isProxyAliasLocal(variableDeclaration.name)) return;
             if (variableDeclaration.initializer) {
+                // a reference outlives one call, so the copy-in and read-back a call gets cannot stand in for the local's address.
+                const unaddressable = scalarLocalNamedBy(context, variableDeclaration.initializer);
+                if (unaddressable) {
+                    throw new Error(`cannot bind '${variableDeclaration.name}' to a scalar local: '${unaddressable}' has no address; keep it in locals or a struct`);
+                }
                 const node = context.lowering.resolveExpressionAddress(context, variableDeclaration.initializer);
                 // Materialize address-yielding initializers that are not plain lvalues.
                 const addr = node?.addr ?? context.lowering.emitAddress(context, variableDeclaration.initializer);

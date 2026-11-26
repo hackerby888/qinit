@@ -15,11 +15,20 @@ export function typeOfConstant(programAnalysis: ProgramAnalysis, name: string): 
 }
 
 export function scalarStorageType(programAnalysis: ProgramAnalysis, type: TypeSpec): TypeSpec {
-    const dereferencedType = programAnalysis.derefType(type);
+    let dereferencedType = programAnalysis.derefType(type);
+    // a typedef's own name says nothing about width or sign; what it names does.
+    for (let depth = 0; depth < 8 && dereferencedType.kind === AstKind.NAME && SCALAR_SIZE[dereferencedType.name] === undefined; depth++) {
+        const aliased = programAnalysis.typedefs.get(dereferencedType.name);
+        if (!aliased || aliased.kind === AstKind.VOID) break;
+        dereferencedType = programAnalysis.derefType(aliased);
+    }
     if (dereferencedType.kind !== AstKind.NAME) return dereferencedType;
     const base = dereferencedType.name.includes("::") ? dereferencedType.name.slice(dereferencedType.name.lastIndexOf("::") + 2) : dereferencedType.name;
     const normalized = SCALAR_SIZE[base] !== undefined ? { ...dereferencedType, name: base } : dereferencedType;
-    return programAnalysis.enumUnderlying.get(normalized.name) ?? normalized;
+    const underlying = programAnalysis.enumUnderlying.get(normalized.name);
+    if (underlying) return underlying;
+    // an enum that names no underlying type is an int, the type its enumerators are given.
+    return programAnalysis.enumNames.has(normalized.name) ? { ...normalized, name: "sint32" } : normalized;
 }
 
 export function normalizeConst(programAnalysis: ProgramAnalysis, value: bigint, type: TypeSpec): bigint {

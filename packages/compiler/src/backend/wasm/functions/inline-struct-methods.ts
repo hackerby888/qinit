@@ -4,6 +4,7 @@ import { FunctionEmissionContext, ResolvedAddress, EMPTY_TEMPLATE_BINDINGS } fro
 import type { TypeSpec, Expression, Statement, FunctionDecl } from "../../../ast";
 import { addrIr } from "../memory/memory-operations";
 import { constQualifiedTarget, rejectMutatingCallOnReadOnly } from "../memory/address-resolution";
+import type { ReferenceSpills } from "../memory/reference-arguments";
 // Resolve reference-returning inline member calls as addresses.
 export function tryInlineStructMethod(
     context: FunctionEmissionContext,
@@ -97,6 +98,7 @@ export function emitInlineStructMethod(
             local?: string;
         }
     >();
+    const spills: ReferenceSpills = new Map();
     for (let parameterIndex = 0; parameterIndex < fn.params.length; parameterIndex++) {
         const parameter = fn.params[parameterIndex];
         const cls = classifyMethodParam(context.programAnalysis, parameter, bind);
@@ -106,7 +108,7 @@ export function emitInlineStructMethod(
         const paramType = context.programAnalysis.substInBindings(context.programAnalysis.derefType(parameter.type), bind);
         if (argument) {
             const value = cls.isAddr
-                ? addrIr(context.lowering.argAddr(context, argument, context.programAnalysis.sizeOfType(paramType, bind), paramType, cls.readOnlyRef === true))
+                ? addrIr(context.lowering.argAddr(context, argument, context.programAnalysis.sizeOfType(paramType, bind), paramType, cls.readOnlyRef === true, false, spills))
                 : context.lowering.lowerValueExpression(context, argument);
             context.lines.push(`    ${context.lowering.setLocal(context, slot, value)}`);
         }
@@ -146,9 +148,13 @@ export function emitInlineStructMethod(
     // Hoist inlined locals because the outer pre-scan cannot see them.
     const body = fn.body ? renameInlineLocals(fn.body, `__inline${context.tmpCount++}`) : undefined;
     if (body) context.lowering.collectFunctionLocals(body, context);
-    context.lines.push(`    (block ${returnLabel}`);
+    // the body runs in place, so the slots are filled just before it and read back just after, in the caller's own names.
+    const copyIns = [...spills.values()].map((spill) => `    ${spill.storeIn}`);
+    const readBacks = [...spills.values()].map((spill) => `    ${spill.writeBack}`);
+    context.lines.push(...copyIns, `    (block ${returnLabel}`);
     if (body) context.lowering.emitStatement(context, body);
     context.lines.push("    )");
     Object.assign(context, save);
+    context.lines.push(...readBacks);
     return `(local.get $${self})`;
 }

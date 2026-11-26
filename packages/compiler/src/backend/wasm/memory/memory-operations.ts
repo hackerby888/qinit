@@ -5,6 +5,7 @@ import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { FunctionEmissionContext } from "../types";
 import type { TypeSpec, Expression } from "../../../ast";
 import * as watIr from "../wat-ir";
+import { spillForMutableReference, type ReferenceSpills } from "./reference-arguments";
 // True if a type is an aggregate (id/m256i/struct/array) that lives in memory rather than an i64.
 export function isAggregate(context: FunctionEmissionContext, type: TypeSpec | null, size: number): boolean {
     if (!type) return size > 8;
@@ -19,7 +20,11 @@ export function setLocal(context: FunctionEmissionContext, name: string, value: 
     if (lv) {
         watIr.assertWatType(value, lv.wasmType, `local.set $${name}`);
     }
-    return watIr.serializeWatNode(watIr.localSet(name, value));
+    return watIr.serializeWatNode(watIr.localSet(localSlotName(context, name), value));
+}
+// an inlined method keeps each parameter in a slot of its own, so the written name is not always the wasm local.
+export function localSlotName(context: FunctionEmissionContext, name: string): string {
+    return context.localVars.has(name) ? name : (context.params?.get(name)?.local ?? name);
 }
 // Allocate a fresh scratch block, stash its address in a temporary local, and return its local.get node.
 export function allocateScratchSlotNode(context: FunctionEmissionContext, size: number): watIr.WatNode {
@@ -38,8 +43,15 @@ export function argAddr(
     type?: TypeSpec,
     copyConstScalar = false,
     convertScalarToAggregate = false,
+    spills?: ReferenceSpills,
 ): string {
     const targetAggregate = !!type && context.programAnalysis.isAggregateType(type);
+    // a mutable reference to a scalar local is asked first: emitAddress would answer with a member of the same name, and a plain copy would lose the callee's write.
+    if (type && !targetAggregate && !copyConstScalar) {
+        const spilled = spillForMutableReference(context, expression, spills ?? new Map());
+        if (spilled && !spills) throw new Error("a scalar local is passed by mutable reference on a call path that cannot read it back");
+        if (spilled) return spilled;
+    }
     const source = convertScalarToAggregate ? context.lowering.resolveExpressionAddress(context, expression) : null;
     const sourceAggregate =
         (!!source && isAggregate(context, source.type, source.size)) ||

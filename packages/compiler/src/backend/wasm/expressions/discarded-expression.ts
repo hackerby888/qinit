@@ -1,5 +1,5 @@
 import { AstKind, BinaryOp, CAST_TEMPLATE_NAMES, UnaryOp, UpdateOp, WatNodeType } from "../../../shared/enums";
-import { addrIr, emitScalarLoad, isSignedScalarType, emitScalarStore } from "../memory/memory-operations";
+import { addrIr, emitScalarLoad, isSignedScalarType, emitScalarStore, localSlotName } from "../memory/memory-operations";
 import { isUint128 } from "../memory/address-resolution";
 import { describeShape } from "../calls/call-shape";
 import { subExpressions } from "../module/entry-context-validation";
@@ -114,8 +114,8 @@ export function emitIncrementOrDecrement(context: FunctionEmissionContext, expre
     const operator = (expression as any).operator === UpdateOp.INCREMENT ? "i64.add" : "i64.sub";
     // Narrow incremented scalar locals so overflow matches C++.
     if (argument.kind === AstKind.IDENTIFIER && isScalarLocal(context, argument.name)) {
-        const next = watIr.operation(operator, watIr.localGet(argument.name, WatNodeType.I64), watIr.i64Constant(1));
-        return `(local.set $${argument.name} ${watIr.serializeWatNode(context.lowering.narrowLocalValue(context, argument.name, next))})`;
+        const next = watIr.operation(operator, watIr.localGet(localSlotName(context, argument.name), WatNodeType.I64), watIr.i64Constant(1));
+        return context.lowering.setLocal(context, argument.name, context.lowering.narrowLocalValue(context, argument.name, next));
     }
     // Otherwise a member/element lvalue: load, adjust, store back.
     const addr = context.lowering.resolveLvalue(context, argument);

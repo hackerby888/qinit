@@ -6,29 +6,19 @@ import { MATH_INTRINSIC_NAMES, SCALAR_SIZE, isAuthoritativeSymbol, symbolBaseNam
 import type { TypeSpec, Expression, Declaration, StructDecl, FunctionTemplateDecl } from "../../../ast";
 import { describeShape } from "./call-shape";
 import { compileLibraryFunction } from "./library-function-compiler";
-import { isMutableScalarReference, spillForMutableReference } from "../memory/reference-arguments";
-import * as watIr from "../wat-ir";
+import { aheadOfExpression, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
 // Build the args for a helper call (scalar args by value, reference/aggregate args by address).
 export function helperCallOps(
     context: FunctionEmissionContext,
     info: CompiledHelperMetadata,
     callArguments: Expression[],
-): { operands: string; writeBacks: string[] } {
-    const writeBacks: string[] = [];
+): { operands: string; spills: ReferenceSpills } {
+    const spills: ReferenceSpills = new Map();
     const operands = info.params
         .map((parameter, parameterIndex) => {
             const argument = callArguments[parameterIndex] ?? parameter.defaultValue;
             if (!argument) throw new Error(`${info.sourceNamespace ?? info.label} is missing required argument ${parameterIndex + 1}`);
             if (parameter.isAddr) {
-                // A scalar passed by mutable reference goes as a scratch copy, so it has to be read back
-                // afterwards. The container path did this already; the helper path dropped every write.
-                if (isMutableScalarReference(context, parameter)) {
-                    const spilled = spillForMutableReference(context, argument);
-                    if (spilled) {
-                        writeBacks.push(spilled.writeBack);
-                        return spilled.addr;
-                    }
-                }
                 return context.lowering.argAddr(
                     context,
                     argument,
@@ -36,6 +26,7 @@ export function helperCallOps(
                     parameter.type,
                     false,
                     true,
+                    spills,
                 );
             }
             const declared = context.programAnalysis.derefType(parameter.type);
@@ -43,7 +34,7 @@ export function helperCallOps(
             return parameter.wasmType === WatNodeType.I32 ? `(i32.wrap_i64 ${value})` : value;
         })
         .join(" ");
-    return { operands, writeBacks };
+    return { operands, spills };
 }
 // Aggregate-returning helpers allocate destination first, then pass it as the leading $ret arg.
 export function emitAggHelperCall(
@@ -54,9 +45,8 @@ export function emitAggHelperCall(
     info: CompiledHelperMetadata,
 ): string {
     const scratchAddress = context.lowering.allocateScratchSlot(context, info.retAgg!);
-    const { operands, writeBacks } = helperCallOps(context, info, expression.callArguments);
-    context.lines.push(`    (call ${info.label} ${scratchAddress}${operands ? " " + operands : ""})`);
-    context.lines.push(...writeBacks);
+    const { operands, spills } = helperCallOps(context, info, expression.callArguments);
+    context.lines.push(`    ${callThenWriteBacks(context, `(call ${info.label} ${scratchAddress}${operands ? " " + operands : ""})`, WatNodeType.VOID, spills)}`);
     return scratchAddress;
 }
 // Scalar width/signedness of a declared parameter or return type, or null for aggregates/unknowns.
@@ -239,32 +229,17 @@ export function emitHelperCall(
         emitAggHelperCall(context, expression, info);
         return "";
     }
-    const { operands, writeBacks } = helperCallOps(context, info, expression.callArguments);
+    const { operands, spills } = helperCallOps(context, info, expression.callArguments);
     const call = `(call ${info.label}${operands ? " " + operands : ""})`;
     if (valueWanted) {
         if (!info.retIsValue) {
             throw new Error(`void helper ${describeShape(expression.callee)} used as a scalar`);
         }
-        // The write-backs have to run after the call, so a value-context call carrying any of them is
-        // sequenced through a temporary rather than returned inline.
-        if (writeBacks.length) {
-            const returned = `tmp${context.tmpCount++}`;
-            context.localVars.set(returned, { wasmType: WatNodeType.I64 });
-            const widened =
-                info.retWasmType === WatNodeType.I32
-                    ? `(${info.retType && !unsignedScalar(context.programAnalysis.derefType(info.retType)) ? "i64.extend_i32_s" : "i64.extend_i32_u"} ${call})`
-                    : call;
-            context.lines.push(`    ${context.lowering.setLocal(context, returned, watIr.rawWatNode(widened, WatNodeType.I64, "unconverted: helper call"))}`);
-            context.lines.push(...writeBacks);
-            return `(local.get $${returned})`;
-        }
-        if (info.retWasmType === WatNodeType.I32) {
-            const unsigned = info.retType ? unsignedScalar(context.programAnalysis.derefType(info.retType)) : true;
-            return `(${unsigned ? "i64.extend_i32_u" : "i64.extend_i32_s"} ${call})`;
-        }
-        return call;
+        const unsigned = info.retType ? unsignedScalar(context.programAnalysis.derefType(info.retType)) : true;
+        const widened = info.retWasmType === WatNodeType.I32 ? `(${unsigned ? "i64.extend_i32_u" : "i64.extend_i32_s"} ${call})` : call;
+
+        return spills.size ? aheadOfExpression(context, callThenWriteBacks(context, widened, WatNodeType.I64, spills)) : widened;
     }
-    context.lines.push(info.retIsValue ? `    (drop ${call})` : `    ${call}`);
-    context.lines.push(...writeBacks);
+    context.lines.push(`    ${callThenWriteBacks(context, info.retIsValue ? `(drop ${call})` : call, WatNodeType.VOID, spills)}`);
     return "";
 }

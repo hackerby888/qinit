@@ -7,7 +7,6 @@ import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression, VariableDecl } from "../../../ast";
 import * as watIr from "../wat-ir";
 import { tryLowerOverloadedOperator } from "./operator-overload";
-import { unsignedScalar } from "./conversions";
 // value (rvalue) codegen — produces an i64
 const LVALUE_OPERAND_KINDS: ReadonlySet<AstKind> = new Set([AstKind.IDENTIFIER, AstKind.MEMBER_ACCESS, AstKind.SUBSCRIPT]);
 
@@ -77,7 +76,7 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
                 return watIr.loadScalar(
                     watIr.localGet(type.local ?? expression.name, WatNodeType.I32),
                     context.programAnalysis.sizeOfType(type.type),
-                    !unsignedScalar(type.type),
+                    isSignedScalarType(type.type, context.programAnalysis),
                 );
             if (expression.name === "SELF_INDEX") return watIr.operation("i64.extend_i32_u", watIr.functionCall("$qpi_contractIndex"));
             if (expression.name === "NULL") return watIr.i64Constant(0);

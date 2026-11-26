@@ -9,6 +9,7 @@ import type { TypeSpec, Expression, FunctionTemplateDecl, ParamDecl } from "../.
 import * as watIr from "../wat-ir";
 import { CONVERSION_RANK, conversionRank, integerLiteralType } from "./overload-ranking";
 import { parsedAggregateLayout } from "./qpi";
+import { aheadOfExpression, callThenWriteBacks, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
 // Compiling instantiated container methods from the real qpi.h bodies: references and aggregates pass by address (i32), scalars by value (i64).
 export function classifyMethodParam(
     programAnalysis: ProgramAnalysis,
@@ -342,22 +343,27 @@ export function callCompiled(
     callArguments: Expression[],
     parameterTypeDiscriminator?: string,
     explicitTemplateArgs: TypeSpec[] = [],
+    accepts?: (compiled: CompiledMethod) => boolean,
 ): {
     call: string;
     cm: CompiledMethod;
     retDest?: string;
+    readsBack?: boolean;
 } | null {
     const methodArgTypes = () => callArguments.map((argument) => deduceMethodArgumentType(context, argument));
     const bind = context.programAnalysis.bindContainer(type.name, type.callArguments);
     const discriminator = parameterTypeDiscriminator ?? overloadDiscriminator(context, type, method, callArguments, bind);
     const cm = compileContainerMethod(context.programAnalysis, type, method, callArguments.length, discriminator, methodArgTypes, explicitTemplateArgs);
     if (!cm) return null;
+    // a caller that cannot use this method says so before the arguments are lowered: lowering them emits their effects.
+    if (accepts && !accepts(cm)) return null;
     const minimumArgs = cm.functionParameters.findIndex((parameter) => parameter.defaultValue !== undefined);
     const minimum = minimumArgs < 0 ? cm.functionParameters.length : minimumArgs;
     if (callArguments.length < minimum || callArguments.length > cm.functionParameters.length) {
         const expected = minimum === cm.functionParameters.length ? `${minimum}` : `${minimum}..${cm.functionParameters.length}`;
         throw new Error(`${type.name}::${method} expects ${expected} argument(s), got ${callArguments.length}`);
     }
+    const spills: ReferenceSpills = new Map();
     const methodArgumentOperands = cm.functionParameters.map((methodParameter, methodParameterIndex) => {
         const callArgument = callArguments[methodParameterIndex] ?? methodParameter.defaultValue;
         if (!callArgument) {
@@ -369,6 +375,11 @@ export function callCompiled(
         const paramType =
             methodParameter.concreteType ?? context.programAnalysis.substInBindings(context.programAnalysis.derefType(methodParameter.type), bind);
         if (!methodParameter.isAddr) return context.lowering.emitValue(context, callArgument);
+        // ahead of the void* branch: `&local` resolves to no address there, yet the callee writes through it.
+        if (!context.programAnalysis.isAggregateType(paramType) && methodParameter.readOnlyRef !== true) {
+            const spilled = spillForMutableReference(context, callArgument, spills);
+            if (spilled) return spilled;
+        }
         if (
             methodParameter.type.kind === AstKind.POINTER &&
             context.programAnalysis.isVoidType(methodParameter.type.pointee) &&
@@ -414,14 +425,22 @@ export function callCompiled(
             context.programAnalysis.sizeOfType(paramType, bind),
             paramType,
             methodParameter.readOnlyRef === true,
+            false,
+            spills,
         );
     });
+    // a returned reference to a scalar could point into a slot, which is read back and done with once the call ends; one to a struct cannot.
+    if (spills.size && cm.retKind === WatNodeType.I32 && !(cm.retType && context.programAnalysis.isAggregateType(cm.retType))) {
+        throw new Error(`${type.name}::${method} returns a reference while a scalar local is passed to it by reference; keep that variable in locals or a struct`);
+    }
     let retDest = "";
     if (cm.retAgg) retDest = watIr.serializeWatNode(context.lowering.allocateScratchSlotNode(context, cm.retAgg));
+    const call = `(call ${cm.label}${retDest ? " " + retDest : ""} ${self}${methodArgumentOperands.length ? " " + methodArgumentOperands.join(" ") : ""})`;
     return {
-        call: `(call ${cm.label}${retDest ? " " + retDest : ""} ${self}${methodArgumentOperands.length ? " " + methodArgumentOperands.join(" ") : ""})`,
+        call: callThenWriteBacks(context, call, cm.retKind, spills),
         cm,
         ...(retDest ? { retDest } : {}),
+        ...(spills.size ? { readsBack: true } : {}),
     };
 }
 export function emitTemplateContainerCall(
@@ -451,7 +470,7 @@ export function emitTemplateContainerCall(
                 context.programAnalysis.sizeOfType(compiled.cm.retType!),
                 isSignedScalarType(compiled.cm.retType!, context.programAnalysis),
             );
-        return compiled.call;
+        return compiled.readsBack ? aheadOfExpression(context, compiled.call) : compiled.call;
     }
     context.lines.push(compiled.cm.retKind === WatNodeType.VOID ? `    ${compiled.call}` : `    (drop ${compiled.call})`);
     return "";
@@ -519,7 +538,7 @@ export function emitContainerCall(
                 isSignedScalarType(compiled.cm.retType, context.programAnalysis),
             );
         }
-        return compiled.call;
+        return compiled.readsBack ? aheadOfExpression(context, compiled.call) : compiled.call;
     }
     context.lines.push(compiled.cm.retKind === WatNodeType.VOID ? `    ${compiled.call}` : `    (drop ${compiled.call})`);
     return "";

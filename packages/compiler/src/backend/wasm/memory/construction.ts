@@ -36,10 +36,11 @@ export function resolveContainerElem(
         layout: context.programAnalysis.layoutOfType(elemType),
         readOnly,
     });
-    const compiled = context.lowering.callCompiled(context, ctype, member, node.addr, expression.callArguments);
+    // only a method that yields an address answers here; asking any other must not lower its arguments, which would run their effects a second time.
+    const yieldsAddress = (method: { retKind: WatNodeType; retAgg?: number }) => method.retKind === WatNodeType.I32 || !!method.retAgg;
+    const compiled = context.lowering.callCompiled(context, ctype, member, node.addr, expression.callArguments, undefined, [], yieldsAddress);
     if (!compiled) return null;
     rejectMutatingCallOnReadOnly(context, node, compiled.cm, `${ctype.name}::${member}`, expression.span);
-    if (compiled.cm.retKind !== WatNodeType.I32 && !compiled.cm.retAgg) return null;
     if (!compiled?.cm.retType) {
         throw new Error(`authoritative aggregate/reference method ${ctype.name}::${member} could not be lowered`);
     }
@@ -47,7 +48,8 @@ export function resolveContainerElem(
     // a by-value return lands in a temporary, which stays mutable as in c++
     const readOnly = compiled.cm.retReadOnly ? `${ctype.name}::${member} returns a const reference` : undefined;
     const result = mk(compiled.retDest ?? compiled.call, compiled.cm.retType, readOnly);
-    if (compiled.retDest) (context.materializedCalls ??= new WeakMap()).set(expression, result);
+    // remembered, so a second question about this call hands back the same answer and lowers nothing again.
+    (context.materializedCalls ??= new WeakMap()).set(expression, result);
     return result;
 }
 // Zero an aggregate destination, then initialize each supplied field.

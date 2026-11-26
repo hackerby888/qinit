@@ -5,6 +5,7 @@ import { EMPTY_TEMPLATE_BINDINGS, type CompiledHelperMetadata, type FunctionEmis
 import type { ProgramAnalysis } from "../../../semantics/program-analysis";
 import type { TemplateBindings } from "../../../semantics/types";
 import { addrIr, narrowCastIr } from "../memory/memory-operations";
+import { aheadOfExpression, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
 import { compileLibraryFunction } from "../calls/library-function-compiler";
 
 // C++ resolves every operator through overload resolution, so the lowering asks the type what it declared: members first, then non-members at namespace scope.
@@ -320,6 +321,7 @@ export function compiledCallResult(
             retKind: WatNodeType;
         };
         retDest?: string;
+        readsBack?: boolean;
     },
     label: string,
 ): watIr.WatNode | null {
@@ -329,7 +331,7 @@ export function compiledCallResult(
     }
 
     if (compiled.cm.retKind === WatNodeType.I64) {
-        return watIr.rawWatNode(compiled.call, WatNodeType.I64, `${label} scalar result`);
+        return watIr.rawWatNode(compiled.readsBack ? aheadOfExpression(context, compiled.call) : compiled.call, WatNodeType.I64, `${label} scalar result`);
     }
 
     if (compiled.cm.retKind === WatNodeType.I32) {
@@ -454,14 +456,14 @@ function friendDefinition(name: string, declaration: FunctionDecl): FunctionTemp
 }
 
 // The operands as the call's arguments: an aggregate parameter takes an address, a scalar one the value narrowed to its declared width, as an ordinary call.
-function operatorArgumentNodes(context: FunctionEmissionContext, info: CompiledHelperMetadata, operands: Expression[]): watIr.WatNode[] {
+function operatorArgumentNodes(context: FunctionEmissionContext, info: CompiledHelperMetadata, operands: Expression[], spills: ReferenceSpills): watIr.WatNode[] {
     return info.params.map((parameter, index) => {
         const argument = operands[index];
 
         if (parameter.isAddr) {
             const size = context.programAnalysis.sizeOfType(parameter.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
 
-            return addrIr(context.lowering.argAddr(context, argument, size, parameter.type, false, true));
+            return addrIr(context.lowering.argAddr(context, argument, size, parameter.type, false, true, spills));
         }
 
         const declared = context.programAnalysis.derefType(parameter.type);
@@ -483,8 +485,12 @@ function tryLowerFreeOperator(context: FunctionEmissionContext, operatorName: st
         if (info && !info.retAgg && info.retIsValue) {
             // A library function returns on the i64 value channel, so the operator's result is one too.
             const signature = { params: info.params.map((parameter) => parameter.wasmType), res: WatNodeType.I64 };
+            const spills: ReferenceSpills = new Map();
+            const call = watIr.functionCallWithSignature(signature, info.label, ...operatorArgumentNodes(context, info, operands, spills));
 
-            return watIr.functionCallWithSignature(signature, info.label, ...operatorArgumentNodes(context, info, operands));
+            if (!spills.size) return call;
+
+            return watIr.rawWatNode(aheadOfExpression(context, callThenWriteBacks(context, watIr.serializeWatNode(call), WatNodeType.I64, spills)), WatNodeType.I64, "operator call that reads back");
         }
     }
 
