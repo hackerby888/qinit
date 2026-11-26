@@ -170,6 +170,9 @@ const UNCHANGED: Rows = {
     "the same type in both blocks": ["{ uint64 held = 300; state.mut().result = held; } { uint64 held = 44; state.mut().result += held; }", 344n],
     "a nested block that shadows": [`uint8 held = 200; { ${WIDE} ${set} } held += 100; ${add}`, 344n],
     "a name used once": [`${NARROW} ${set}`, 44n],
+    "a struct declared in the body": ["struct Local { uint64 a; uint64 b; }; Local made; made.a = 5; made.b = 6; state.mut().result = made.a * 10 + made.b;", 56n],
+    "a typedef declared in the body": ["typedef uint8 Small; Small small = 200; small += 100; state.mut().result = small;", 44n],
+    "the same struct declared in two bodies": ["struct Local { uint64 x; }; Local made; made.x = 1; state.mut().result = sizeof(Local) * 100 + other();", 808n, "static uint64 other() { struct Local { uint64 x; }; Local made; made.x = 5; return sizeof(Local); }"],
 };
 
 const TABLES: Record<string, Rows> = {
@@ -191,6 +194,11 @@ const REFUSED: Record<string, [string, string, RegExp]> = {
     "a use between a closed block and a later declaration": ["{ uint8 held = 1; } state.mut().result = held; uint64 held = 2;", "", /'held' is used before its declaration/],
     "a local that redeclares a parameter": ["state.mut().result = again(1);", "static uint64 again(uint64 value) { uint64 value = 2; return value; }", /'value' is already declared in this scope/],
     "a static local in a second block": ["{ uint8 held = 1; } { static uint64 held = 2; }", "", /static local variable 'held' is not allowed/],
+    // type names are kept program-wide: a second meaning for one is refused, never given the first one's layout.
+    "two structs of one name in two bodies": ["struct Local { uint64 x; uint64 y; }; Local made; made.x = 1; made.y = 2; state.mut().result = sizeof(Local) + other();", "static uint64 other() { struct Local { uint64 x; }; Local made; made.x = 5; return sizeof(Local); }", /struct 'Local' is declared in a function body/],
+    "two structs of one name in two blocks": ["{ struct Local { uint64 x; }; Local made; made.x = 1; } { struct Local { uint64 x; uint64 y; }; Local made; made.y = 2; }", "", /struct 'Local' is declared in a function body/],
+    "a struct in a body named like a contract struct": ["struct Pair { uint64 single; }; Pair made; made.single = 3; state.mut().result = sizeof(Pair);", "", /struct 'Pair' is declared in a function body/],
+    "two typedefs of one name in two bodies": ["typedef uint64 Wide; Wide wide = 300; state.mut().result = wide + other();", "static uint64 other() { typedef uint8 Wide; Wide wide = 200; wide += 100; return wide; }", /typedef 'Wide' is declared in a function body/],
     // a local is not a constant this compiler can evaluate; the contract constant of the same name must not answer in its place.
     "a const local of a constant's name as an array bound": ["const uint64 SIZE = 4; uint64 list[SIZE]; state.mut().result = sizeof(list);", "", /cannot evaluate 'SIZE' as a constant/],
     "the same in a second block": ["{ uint64 SIZE = 1; } { const uint64 SIZE = 4; uint64 list[SIZE]; state.mut().result = sizeof(list); }", "", /cannot evaluate 'SIZE' as a constant/],

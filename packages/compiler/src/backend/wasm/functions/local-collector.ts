@@ -32,6 +32,11 @@ export function collectFunctionLocals(statement: Statement, context: FunctionEmi
             // Register function-local structs so their size and fields resolve.
             if (statement.declaration.kind === AstKind.STRUCT) {
                 const structDeclaration = statement.declaration as StructDecl;
+                // type names are kept program-wide, so a second struct of this name would silently take the first one's layout.
+                const known = structDeclaration.name ? context.programAnalysis.structByName(structDeclaration.name, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS) : null;
+                if (known && !sameMembers(known, structDeclaration)) {
+                    context.programAnalysis.error(`struct '${structDeclaration.name}' is declared in a function body, and the name already means another struct; give this one another name`, statement.span.line);
+                }
                 if (structDeclaration.name && !context.programAnalysis.globalStructs.has(structDeclaration.name))
                     context.programAnalysis.globalStructs.set(structDeclaration.name, structDeclaration);
                 break;
@@ -42,7 +47,11 @@ export function collectFunctionLocals(statement: Statement, context: FunctionEmi
                     name: string;
                     type: TypeSpec;
                 };
-                if (!context.programAnalysis.typedefs.has(td.name)) context.programAnalysis.typedefs.set(td.name, td.type);
+                const known = context.programAnalysis.typedefs.get(td.name);
+                if (known && context.programAnalysis.typeKeyOf(known) !== context.programAnalysis.typeKeyOf(td.type)) {
+                    context.programAnalysis.error(`typedef '${td.name}' is declared in a function body, and the name already means another type; give this one another name`, statement.span.line);
+                }
+                if (!known) context.programAnalysis.typedefs.set(td.name, td.type);
                 break;
             }
             if (statement.declaration.kind === AstKind.VARIABLE) {
@@ -116,6 +125,13 @@ export function collectFunctionLocals(statement: Statement, context: FunctionEmi
             break;
         }
     }
+}
+
+// two declarations that spell the same members lay out the same, so they may share the name; where they sit in the source does not count.
+function sameMembers(left: StructDecl, right: StructDecl): boolean {
+    const shape = (declaration: StructDecl) => JSON.stringify(declaration.members, (key, value) => (key === "span" ? undefined : value));
+
+    return left === right || shape(left) === shape(right);
 }
 
 // `auto` decays: an lvalue initializer gives its declared type without const or reference, an rvalue its un-promoted C++ type.
