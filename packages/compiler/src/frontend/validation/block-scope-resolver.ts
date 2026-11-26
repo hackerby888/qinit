@@ -386,8 +386,10 @@ export function withWrittenNames(text: string): string {
 }
 
 // resolve every function body in the translation unit, members and templates included.
-export function resolveBlockScopes(declarations: Declaration[]): void {
+// a unit that holds only bodies, as a library impl file does, also passes the names its header declares.
+export function resolveBlockScopes(declarations: Declaration[], headerDeclarations: Declaration[] = []): void {
     const outerNames = new Set<string>();
+    collectOuterNames(headerDeclarations, outerNames);
     collectOuterNames(declarations, outerNames);
     resolveIn(declarations, outerNames);
 }

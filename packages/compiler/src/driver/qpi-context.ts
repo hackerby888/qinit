@@ -2,6 +2,7 @@ import { AstKind } from "../shared/enums";
 import { Lexer } from "../frontend/lexer";
 import { Parser } from "../frontend/parser";
 import { Preprocessor, type MacroDef } from "../frontend/preprocessor";
+import { resolveBlockScopes } from "../frontend/validation/block-scope-resolver";
 import { indexLibraryDeclarations, type LibrarySymbolIndex } from "../backend/wasm/module/library-index";
 import { embeddedWasmAbi, IMPL_BOUNDARY } from "./qpi/snapshot-format";
 import { getQpiPrelude } from "./qpi-macros";
@@ -20,6 +21,8 @@ export function getQpiContext(headers: string): QpiContext {
     const [mainHeaders, ...implChunks] = headers.split(IMPL_BOUNDARY);
     const { preprocessedSource: libSource, macros } = getQpiPrelude(mainHeaders);
     const coreHeaderTu = new Parser(new Lexer(libSource).tokenize()).parseTranslationUnit();
+    // library bodies are lowered like contract code, so their block scopes are resolved like a contract's.
+    resolveBlockScopes(coreHeaderTu.declarations);
     const coreLibrary = indexLibraryDeclarations(coreHeaderTu.declarations);
     const wasmAbi = embeddedWasmAbi(headers);
     coreLibrary.wasmAbi = wasmAbi;
@@ -33,6 +36,8 @@ export function getQpiContext(headers: string): QpiContext {
             seedMacros: macros,
         });
         const implHeaderTu = new Parser(new Lexer(implText).tokenize()).parseTranslationUnit();
+        // an impl file holds bodies only; the names they can hide are declared in the header.
+        resolveBlockScopes(implHeaderTu.declarations, coreHeaderTu.declarations);
         const implLibrary = indexLibraryDeclarations(implHeaderTu.declarations, coreLibrary.namespaceUsings);
         const hasSourceBackedHostWrappers = implLibrary.importedFunctions.size > 0;
         for (const [name, definition] of implLibrary.globalStructs) if (!coreLibrary.globalStructs.has(name)) coreLibrary.globalStructs.set(name, definition);

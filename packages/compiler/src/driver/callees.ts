@@ -5,6 +5,7 @@ import type { CompileOptions } from "./types";
 import type { QpiContext } from "./qpi-context";
 import { scanUnterminatedSource } from "./diagnostics";
 import { parseContractSource, preprocessContractSource } from "./contract-frontend";
+import { resolveBlockScopes } from "../frontend/validation/block-scope-resolver";
 
 export interface CalleeContext {
     contractStructs: Map<string, StructDecl>;
@@ -51,6 +52,8 @@ export function collectCalleeContext(options: CompileOptions, qpi: QpiContext): 
             continue;
         }
 
+        // a callee is parsed but not validated here; its bodies are lowered all the same, so their block scopes are resolved.
+        resolveBlockScopes(unit.declarations);
         calleeTranslationUnits.push({ contractName: callee.name, declarations: unit.declarations });
         for (const declaration of unit.declarations) {
             if (declaration.kind !== AstKind.STRUCT) {

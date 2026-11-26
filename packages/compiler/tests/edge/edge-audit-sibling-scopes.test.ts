@@ -1,13 +1,14 @@
 // Every declaration is its own variable, and a name means what C++ says it means: the nearest declaration in scope, then the member, then the constant.
 import { beforeAll, describe, expect, test } from "bun:test";
 import { initK12 } from "@qinit/core";
+import { getQpiContext } from "../../src/driver/qpi-context";
 import { resolveBlockScopes } from "../../src/frontend/validation/block-scope-resolver";
-import { Lexer, Parser } from "../../src/index";
+import { compileContractWithTypeScript, Lexer, loadQpiHeader, Parser } from "../../src/index";
 import { DiagnosticSeverity } from "../../src/shared/enums";
 import { toolchainTest, wasiToolchain } from "../support/container-toolchains";
 import { edgeCompiler, edgeProbe } from "../support/edge-compile";
-import { clangState } from "../support/parity-runner";
-import { HAS_CORE } from "../../../../test-utils/paths";
+import { clangState, PARITY_ARENA_BYTES, PARITY_SLOT, runState } from "../support/parity-runner";
+import { CORE_PATH, HAS_CORE } from "../../../../test-utils/paths";
 
 const NAME = "ScopeEdge";
 const compile = edgeCompiler(NAME);
@@ -237,6 +238,43 @@ describe.skipIf(!HAS_CORE)("edge audit — one name in several scopes", () => {
                 expect(text).not.toContain("__blk");
             });
         }
+    });
+
+    // a callee is parsed apart from the caller and never validated; its bodies are lowered into the caller all the same.
+    test("a helper of a callee contract", async () => {
+        const options = { qpiHeader: loadQpiHeader(CORE_PATH), arenaSizeBytes: PARITY_ARENA_BYTES };
+        const calleeSource = contract("state.mut().result = 0;");
+        const callee = await compileContractWithTypeScript({ ...options, source: calleeSource, contractName: "Counter", slot: PARITY_SLOT - 1 });
+        const callerSource = contract("state.mut().result = Counter::siblings();");
+        const callees = { callees: [callee.idl!], calleeSources: [{ name: "Counter", source: calleeSource, slot: PARITY_SLOT - 1 }] };
+        const caller = await compileContractWithTypeScript({ ...options, ...callees, source: callerSource, contractName: NAME, slot: PARITY_SLOT });
+
+        expect(caller.diagnostics.filter((diagnostic) => diagnostic.severity === DiagnosticSeverity.ERROR)).toEqual([]);
+        expect(runState(caller.wasm).resultWord).toBe(344n);
+    });
+
+    // the proxy bodies are found by these two names, so the pass must leave them as written.
+    test("the library pass keeps the proxy aliases their names", () => {
+        const setProposal = getQpiContext(loadQpiHeader(CORE_PATH)).lib.templateMethods.get("QpiContextProposalProcedureCall")?.get("setProposal");
+        const declared = JSON.stringify(setProposal?.body ?? null);
+
+        expect(declared).toContain('"name":"pv"');
+        expect(declared).toContain('"name":"qpi"');
+        expect(declared).toContain("__blk");
+    });
+
+    // an impl file holds bodies only: a block local there hides a name only its header declares.
+    test("a body-only unit takes the outer names of its header", () => {
+        const parse = (source: string) => new Parser(new Lexer(source).tokenize()).parseTranslationUnit().declarations;
+        const header = parse("uint64 limit;");
+        const alone = parse("void f() { { uint64 limit = 1; } }");
+        const withHeader = parse("void f() { { uint64 limit = 1; } }");
+
+        resolveBlockScopes(alone);
+        resolveBlockScopes(withHeader, header);
+
+        expect(JSON.stringify(alone)).not.toContain("__blk");
+        expect(JSON.stringify(withHeader)).toContain("limit__blk1");
     });
 
     test("a second run of the scope pass changes nothing", () => {
