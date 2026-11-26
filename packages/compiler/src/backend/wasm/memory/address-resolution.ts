@@ -3,6 +3,7 @@ import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { StructLayout, FieldLayout, FunctionEmissionContext, ResolvedAddress, EMPTY_TEMPLATE_BINDINGS, ResolvedLvalue } from "../types";
 import type { TypeSpec, Expression, StructDecl, Span } from "../../../ast";
 import { addressAtOffset } from "./memory-operations";
+import { isScalarValueSlot } from "./reference-arguments";
 // lvalue addressing
 export function isStateAccessor(
     expression: Expression,
@@ -152,6 +153,8 @@ export function resolveExpressionAddress(context: FunctionEmissionContext, expre
             };
         }
         if (type) return null; // a scalar param has no address; don't let it fall through to the entry-fn names
+        // a scalar local hides `input`, `state` or a member of its name, as it does for a read; it has no address to give.
+        if (isScalarValueSlot(context, expression.name)) return null;
         if (expression.name === "input")
             return {
                 addr: "(local.get $__qinit_in)",

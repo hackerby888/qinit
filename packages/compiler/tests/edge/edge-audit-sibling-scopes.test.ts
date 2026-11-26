@@ -31,6 +31,7 @@ const MEMBERS = `
   template <typename T> static uint64 siblingsT(T seed) { uint64 total = seed; { uint8 held = 200; held += 100; total += held; } { uint64 held = 300; total += held; } return total; }
   struct Worker { uint64 runs; uint64 run() { uint64 total = 0; { uint8 held = 200; held += 100; total = held; } { uint64 held = 300; total += held; } runs++; return total; } };
   struct Starter { uint64 seen; Starter() { { uint8 held = 200; held += 100; seen = held; } { uint64 held = 300; seen += held; } } };
+  struct Counted { uint64 count; Counted() { count = 7; count += 1; } };
   struct Stamp {
     uint64 a;
     friend bool operator==(const Stamp& left, const Stamp& right) {
@@ -38,6 +39,13 @@ const MEMBERS = `
       { uint64 held = 300; if (held != 300) { return false; } }
       return left.a == right.a;
     }
+  };
+  struct Acc {
+    uint64 total;
+    void assign(uint64& out) { uint64 total = 1; total = 2; out = total; }
+    void compound(uint64& out) { uint64 total = 1; total += 5; total++; out = total; }
+    void byReference(uint64& out) { sint32 total = -1; five32(total); out = total; }
+    void member(uint64& out) { total += 2; out = total; }
   };`;
 
 const contract = (body: string, members = "") => `using namespace QPI;
@@ -54,6 +62,8 @@ ${members}
 
 // a row may bring a member of its own: a helper is emitted whether or not it is called, so one that fails to compile would fail every row.
 type Rows = Record<string, [body: string, expected: bigint, members?: string]>;
+
+const NAMED = "static uint64 named() { uint64 input = 1; uint64 output = 2; uint64 locals = 3; uint64 state = 4; input += 10; output += 20; locals += 30; state += 40; return input + output + locals + state; }";
 
 const NARROW = "uint8 held = 200; held += 100;";
 const WIDE = "uint64 held = 300;";
@@ -143,6 +153,12 @@ const OUTER_NAMES: Rows = {
     "a constant read after an unbraced do body": [`do uint64 LIMIT = 1; while (0); ${result("LIMIT")}`, 7n],
     "a local named like an enumerator": [`uint64 DARK = 10; DARK += 1; ${result("DARK + LIGHT")}`, 15n],
     "a local named like a type": [`uint64 Pair = 10; Pair += 1; ${result("Pair")}`, 11n],
+    "locals named input, output, locals and state in a helper": [result("named()"), 110n, NAMED],
+    "a method local named like a field, assigned": [`Acc acc; acc.total = 40; locals.wide = 0; acc.assign(locals.wide); ${result("locals.wide + acc.total")}`, 42n],
+    "a method local named like a field, compound": [`Acc acc; acc.total = 40; locals.wide = 0; acc.compound(locals.wide); ${result("locals.wide + acc.total")}`, 47n],
+    "a method local named like a field, by reference": [`Acc acc; acc.total = 40; locals.wide = 0; acc.byReference(locals.wide); ${result("locals.wide + acc.total")}`, 45n],
+    "a field with no local of its name": [`Acc acc; acc.total = 40; locals.wide = 0; acc.member(locals.wide); ${result("locals.wide + acc.total")}`, 84n],
+    "a caller local named like a constructor's field": [`uint64 count = 100; Counted made; ${result("made.count * 1000 + count")}`, 8100n],
 };
 
 const WITH_REFERENCES: Rows = {

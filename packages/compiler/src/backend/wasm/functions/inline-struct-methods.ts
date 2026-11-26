@@ -102,7 +102,9 @@ export function emitInlineStructMethod(
     for (let parameterIndex = 0; parameterIndex < fn.params.length; parameterIndex++) {
         const parameter = fn.params[parameterIndex];
         const cls = classifyMethodParam(context.programAnalysis, parameter, bind);
-        const slot = `marg${context.tmpCount++}`;
+        let slot: string;
+        do slot = `marg${context.tmpCount++}`;
+        while (context.localVars.has(slot) || context.params?.has(slot));
         context.localVars.set(slot, { wasmType: cls.wasmType });
         const argument = callArguments[parameterIndex] ?? parameter.defaultValue;
         const paramType = context.programAnalysis.substInBindings(context.programAnalysis.derefType(parameter.type), bind);
@@ -145,6 +147,11 @@ export function emitInlineStructMethod(
     context.retTypeName = fn.returnType.kind === AstKind.NAME ? fn.returnType.name : undefined;
     const returnLabel = `$inline_return_${context.loopCount++}`;
     context.inlineReturnLabel = returnLabel;
+    // a method body cannot see its caller's locals: while it is lowered they are out of reach, so a member or parameter of the same name is not mistaken for one.
+    const callerNames = { localVars: context.localVars, refLocals: context.refLocals, scratchpadLocals: context.scratchpadLocals };
+    context.localVars = new Map();
+    context.refLocals = undefined;
+    context.scratchpadLocals = undefined;
     // Hoist inlined locals because the outer pre-scan cannot see them.
     const body = fn.body ? renameInlineLocals(fn.body, `__inline${context.tmpCount++}`) : undefined;
     if (body) context.lowering.collectFunctionLocals(body, context);
@@ -154,7 +161,12 @@ export function emitInlineStructMethod(
     context.lines.push(...copyIns, `    (block ${returnLabel}`);
     if (body) context.lowering.emitStatement(context, body);
     context.lines.push("    )");
-    Object.assign(context, save);
+    // the body's locals are wasm locals of the caller's function all the same, so they join its list.
+    for (const [name, local] of context.localVars) {
+        if (callerNames.localVars.has(name)) throw new Error(`a local of an inlined method collides with '${name}' in its caller`);
+        callerNames.localVars.set(name, local);
+    }
+    Object.assign(context, save, callerNames);
     context.lines.push(...readBacks);
     return `(local.get $${self})`;
 }
