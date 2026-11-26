@@ -62,3 +62,25 @@ test("the release workflow and the host build agree on their file names", () => 
     expect(hostBinaryName("darwin")).toBe("qinit");
     expect(hostBinaryName("win32")).toBe("qinit.exe");
 });
+
+// a build is public only as a pre-release until every platform installed it, and a published version is never replaced.
+test("the release workflow publishes a pre-release, promotes it after verify, and refuses a published version", () => {
+    const workflow = readFileSync(resolve(root, ".github/workflows/release.yml"), "utf8");
+    const publish = workflow.slice(workflow.indexOf("- name: Publish pre-release"), workflow.indexOf("  verify:"));
+    const promote = workflow.slice(workflow.indexOf("  promote:"));
+
+    // `--prerelease=false` also contains `--prerelease`, so the pin carries the flags that follow it.
+    expect(publish).toContain("--prerelease --latest=false --target");
+    expect(publish).toContain("is already published; cut a new tag");
+    // no path replaces the files of a release in place: an unverified one is deleted and created again.
+    expect(publish).not.toMatch(/gh release upload/);
+    expect(publish.indexOf('[ "$state" = final ]')).toBeLessThan(publish.indexOf('gh release delete "$TAG" --yes'));
+
+    // a name that is neither the development tag nor a version could be one of the pointer releases.
+    expect(workflow).toContain("tag must be qinit-cli-dev or qinit-cli-vMAJOR.MINOR.PATCH");
+    expect(workflow).toContain('"$GITHUB_REF" != "refs/tags/$TAG"');
+
+    expect(workflow.indexOf("  verify:")).toBeLessThan(workflow.indexOf("  promote:"));
+    expect(promote).toContain("needs: [release, verify]");
+    expect(promote.indexOf('gh release edit "$TAG" --prerelease=false\n')).toBeLessThan(promote.indexOf("gh release upload qinit-cli-latest"));
+});
