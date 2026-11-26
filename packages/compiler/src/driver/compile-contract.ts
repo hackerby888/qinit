@@ -4,7 +4,7 @@ import { generateWasmModule, type ModuleGenerationRequest } from "../backend/was
 import type { GeneratedContractMetadata } from "../backend/wasm/module/library-index";
 import { collectCalleeContext } from "./callees";
 import { CompilationPhaseTracker } from "./compilation-phase-tracker";
-import { parseContractSource, preprocessContractSource, remapAnalysisDiagnostics, validateAndDesugarContractSource } from "./contract-frontend";
+import { asWritten, parseContractSource, preprocessContractSource, remapAnalysisDiagnostics, validateAndDesugarContractSource } from "./contract-frontend";
 import type { PreprocessedContractSource } from "./contract-frontend";
 import { scanUnterminatedSource } from "./diagnostics";
 import { validateCompileOptions } from "./options";
@@ -169,5 +169,5 @@ function appendCompilerError(diagnostics: ParserDiagnostic[], stage: string, err
         span: error?.span ?? UNKNOWN_SPAN,
     };
 
-    diagnostics.push(preprocessed && error?.span ? remapAnalysisDiagnostics([diagnostic], preprocessed)[0] : diagnostic);
+    diagnostics.push(preprocessed && error?.span ? remapAnalysisDiagnostics([diagnostic], preprocessed)[0] : asWritten(diagnostic));
 }

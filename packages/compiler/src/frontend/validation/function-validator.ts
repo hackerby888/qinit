@@ -81,7 +81,13 @@ export function checkFunctionBody(validator: Validator, fn: FunctionDecl, member
             }
         >
     > = [new Map()];
-    validator.walkScope(fn.body!, fn, memberFns, allLocals, constParams, scopes);
+    // the parameters and the body's outermost block are one scope: a local there with a parameter's name redeclares it.
+    for (const parameter of fn.params) {
+        if (parameter.name) scopes[0].set(parameter.name, { const: isConstType(parameter.type) });
+    }
+    for (const statement of fn.body!.kind === AstKind.COMPOUND ? fn.body!.body : [fn.body!]) {
+        validator.walkScope(statement, fn, memberFns, allLocals, constParams, scopes);
+    }
 }
 
 export function checkReturns(validator: Validator, fn: FunctionDecl): void {

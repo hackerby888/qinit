@@ -9,6 +9,7 @@ import type { PreparedContractModule } from "../module/module-analysis";
 import type { AbiTypeBuilder } from "./abi-type-builder";
 import { collectPayloadRoots, visitStatement, type PayloadRoots } from "../module/log-call-validation";
 import { stripPtrRefConst } from "../memory/address-resolution";
+import { withWrittenNames } from "../../../frontend/validation/block-scope-resolver";
 import { methodReturnType, scalarStorageInfo, valueTypeName, type ScalarLeaves } from "../expressions/conversions";
 
 export const CHEAT_PRINT_INTRINSIC = "__qinit_cheat_print";
@@ -299,7 +300,7 @@ function scalarUint64(): TypeSpec {
 function expressionText(expression: Expression): string {
     switch (expression.kind) {
         case AstKind.IDENTIFIER:
-            return expression.name;
+            return withWrittenNames(expression.name);
         case AstKind.INT_LITERAL:
             return String(expression.value);
         case AstKind.MEMBER_ACCESS:

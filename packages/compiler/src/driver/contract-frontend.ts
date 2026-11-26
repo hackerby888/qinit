@@ -3,6 +3,7 @@ import { Lexer } from "../frontend/lexer";
 import { Parser, type ParserDiagnostic } from "../frontend/parser";
 import { Preprocessor } from "../frontend/preprocessor";
 import { validateAndDesugar } from "../frontend/validation";
+import { withWrittenNames } from "../frontend/validation/block-scope-resolver";
 import { SCAFFOLD_MACROS } from "./qpi/scaffold";
 import { cheatMacros } from "./qpi/cheats";
 import { CheatMode } from "../shared/enums";
@@ -65,10 +66,10 @@ export function validateAndDesugarContractSource(
 export function remapAnalysisDiagnostics(diagnostics: ParserDiagnostic[], preprocessed: PreprocessedContractSource): ParserDiagnostic[] {
     return diagnostics.map((diagnostic) => {
         if (diagnostic.span.line <= preprocessed.userBoundaryLine) {
-            return diagnostic;
+            return asWritten(diagnostic);
         }
 
-        return preprocessed.remapDiagnostic(diagnostic);
+        return asWritten(preprocessed.remapDiagnostic(diagnostic));
     });
 }
 
@@ -77,7 +78,12 @@ function userSourceDiagnostics(diagnostics: ParserDiagnostic[], preprocessed: Pr
         .filter((diagnostic) => {
             return diagnostic.span.line > preprocessed.userBoundaryLine;
         })
-        .map(preprocessed.remapDiagnostic);
+        .map((diagnostic) => asWritten(preprocessed.remapDiagnostic(diagnostic)));
+}
+
+// the last stop before a person reads the message.
+export function asWritten(diagnostic: ParserDiagnostic): ParserDiagnostic {
+    return { ...diagnostic, message: withWrittenNames(diagnostic.message) };
 }
 
 function findUserBoundaryLine(source: string): number {
