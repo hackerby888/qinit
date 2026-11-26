@@ -170,6 +170,8 @@ const VARIABLES: Rows = {
 const SPELLINGS: Rows = Object.fromEntries(
     Object.entries({
         "the bare name": "five_sint32(value)",
+        "in parentheses": "five_sint32((value))",
+        "in two pairs of parentheses": "five_sint32(((value)))",
         "its address": "setFivePointer(&value)",
         "its address in parentheses": "setFivePointer((&value))",
         "the address of a parenthesized name": "setFivePointer(&(value))",

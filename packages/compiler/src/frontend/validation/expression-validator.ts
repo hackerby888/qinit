@@ -279,6 +279,8 @@ export function isWritableReferenceArgument(
         const: boolean;
     } | null,
 ): boolean {
+    // `(x)` names x, as it does to clang.
+    if (argument.kind === AstKind.PAREN) return isWritableReferenceArgument(validator, argument.expression, constParams, lookup);
     if (validator.isReadonlyStateExpression(argument)) return false;
     if (argument.kind === AstKind.IDENTIFIER) {
         const local = lookup(argument.name);
