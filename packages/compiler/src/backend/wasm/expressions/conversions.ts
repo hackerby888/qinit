@@ -333,6 +333,17 @@ export function valueTypeName(expression: Expression, leaves: ScalarLeaves): str
     if (info.bool) return "bool";
     return SCALAR_NAME_BY_WIDTH[info.width]?.[info.unsigned ? 1 : 0] ?? null;
 }
+// what a template parameter or an overload sees for one argument: a variable gives its declared type, any other expression its own unpromoted type.
+export function deducedArgumentType(context: FunctionEmissionContext, argument: Expression): TypeSpec | null {
+    if (argument.kind === AstKind.PAREN) return deducedArgumentType(context, argument.expression);
+
+    const declared = argument.kind === AstKind.IDENTIFIER ? contextLeafType(context, argument) : null;
+    if (declared) return declared;
+
+    const scalarName = valueTypeName(argument, contextLeaves(context));
+
+    return scalarName ? ({ kind: AstKind.NAME, name: scalarName } as TypeSpec) : null;
+}
 const contextLeavesCache = new WeakMap<FunctionEmissionContext, ScalarLeaves>();
 // emission types every operand, and refuses the one it cannot.
 export function contextLeaves(context: FunctionEmissionContext): ScalarLeaves {

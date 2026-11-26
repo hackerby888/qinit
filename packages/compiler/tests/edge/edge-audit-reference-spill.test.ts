@@ -77,11 +77,17 @@ const MEMBERS = `${TYPE_HELPERS}
   static uint64 nextH(uint64& target) { target += 1; return 7; }
   static void addH(sint32& target, sint32 amount) { target += amount; }
   static void addReversedH(sint32 amount, sint32& target) { target += amount; }
+  static void pick(sint32& target) { target = 5; }
+  static void pick(uint64& target) { target = 6; }
   template <typename T> static void fiveT(T& target) { target = 5; }
+  template <typename T> static void addCap(T& target) { target += 100; if (target > 255) { target = 1; } }
+  template <typename T> static uint64 widthOf(T& target) { return sizeof(T); }
+  template <typename T> static T twice(T value) { return value + value; }
   struct Owner { static void five32(sint32& target) { target = 5; } static void five64(sint64& target) { target = 5; } };
   struct Taker { uint64 seen; Taker(sint32& target) { target = 5; seen = 1; } };
   struct Maker { uint64 seen; Maker() { sint32 held = -1; five_sint32(held); seen = held; } };
   struct Reader { uint64 reads; bool operator>>(sint32& out) { out = 5; reads++; return true; } };
+  struct Two { uint64 last; void put(sint32& target) { target = 5; last = 1; } void put(uint64& target) { target = 6; last = 2; } };
   struct Setter {
     uint64 calls;
     void put32(sint32& target) { target = 5; calls++; }
@@ -303,6 +309,19 @@ const BEHAVIOUR: Rows = {
     "a uint8 that wraps in the callee": [`uint8 value = 200; addHundred(value); ${result("value")}`, 44n],
 };
 
+const TEMPLATES: Rows = {
+    "a template body that wraps at the argument's width": [`uint8 value = 200; addCap(value); ${result("value")}`, 44n],
+    "a by-value template returns at the argument's width": [`uint8 value = 200; ${result("twice(value)")}`, 144n],
+    ...Object.fromEntries(
+        (["sint8", "uint16", "sint32", "uint64"] as const).map((type) => [`sizeof(T) for a ${type} local`, [`${type} value = 0; ${result("widthOf(value)")}`, BigInt(SCALARS[type] / 8)]]),
+    ),
+    "sizeof(T) for a bool local": [`bool value = false; ${result("widthOf(value)")}`, 1n],
+    "a method overload picked by a uint64 local": [`Two two; two.last = 0; uint64 value = 0; two.put(value); ${result("value * 10 + two.last")}`, 62n],
+    "a method overload picked by a sint32 local": [`Two two; two.last = 0; sint32 value = 0; two.put(value); ${result("value * 10 + two.last")}`, 51n],
+    "a helper overload picked by a uint64 local": [`uint64 value = 0; pick(value); ${result("value")}`, 6n],
+    "a helper overload picked by a sint32 local": [`sint32 value = 0; pick(value); ${result("value")}`, 5n],
+};
+
 // a generated temporary must not land on a name the contract uses.
 const NAMES: Rows = {
     "locals named tmp beside a helper call": [`uint64 tmp0 = 70; uint64 tmp1 = 77; uint64 tmp2 = 79; sint32 value = -1; uint64 got = fiveAnd(value); ${result("tmp0 + tmp1 + tmp2 + got + value")}`, 232n],
@@ -336,6 +355,7 @@ const TABLES: Record<string, Rows> = {
     "an order C++ fixes": ORDER,
     "more than one reference": SEVERAL,
     "what the callee does": BEHAVIOUR,
+    "templates and overloads": TEMPLATES,
     "generated names": NAMES,
     "what must not change": UNCHANGED,
 };

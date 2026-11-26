@@ -9,6 +9,7 @@ import type { TypeSpec, Expression, FunctionTemplateDecl, ParamDecl } from "../.
 import * as watIr from "../wat-ir";
 import { CONVERSION_RANK, conversionRank, integerLiteralType } from "./overload-ranking";
 import { parsedAggregateLayout } from "./qpi";
+import { deducedArgumentType } from "../expressions/conversions";
 import { aheadOfExpression, callThenWriteBacks, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
 // Compiling instantiated container methods from the real qpi.h bodies: references and aggregates pass by address (i32), scalars by value (i64).
 export function classifyMethodParam(
@@ -259,7 +260,11 @@ function overloadDiscriminator(
         return undefined;
     }
 
-    const argumentType = syntacticArgumentType(context, callArguments[0]) ?? context.lowering.resolveExpressionAddress(context, callArguments[0])?.type;
+    // a literal is ranked below; any other scalar argument, a local included, has a type of its own to match on.
+    const argumentType =
+        syntacticArgumentType(context, callArguments[0]) ??
+        context.lowering.resolveExpressionAddress(context, callArguments[0])?.type ??
+        (integerLiteralType(callArguments[0]) ? undefined : deducedArgumentType(context, callArguments[0]));
 
     if (argumentType) {
         const key = `${prefix}${context.programAnalysis.typeKey(context.programAnalysis.derefType(argumentType))}`;

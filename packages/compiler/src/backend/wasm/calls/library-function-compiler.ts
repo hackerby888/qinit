@@ -4,6 +4,7 @@ import { firstInfidelitySince } from "../../../semantics/analysis-diagnostics";
 import { emitHelperFunction } from "../functions/function-emitter";
 import { FunctionEmissionContext, CompiledHelperMetadata, TemplateBindings, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import { isAuthoritativeSymbol } from "../abi/tables";
+import { deducedArgumentType } from "../expressions/conversions";
 import type { TypeSpec, Expression, FunctionDecl, FunctionTemplateDecl } from "../../../ast";
 // Compile helpers with scalar-by-value and aggregate-by-address parameters.
 export function compileLibraryFunction(
@@ -107,10 +108,9 @@ export function deduceLibraryFunctionBindings(
         if (!type) {
             // A computed uint128 rvalue has no lvalue address until call lowering materializes it, but template deduction still sees its class type.
             if (context.lowering.isU128Expr(context, expression)) return { kind: AstKind.NAME, name: "uint128_t" };
-            const scalar = context.lowering.scalarTypeInfo(context, expression);
-            if (!scalar) return null;
-            const name = scalar.width <= 4 ? (scalar.unsigned ? "uint32" : "sint32") : scalar.unsigned ? "uint64" : "sint64";
-            return { kind: AstKind.NAME, name };
+            // a `uint8` argument deduces `uint8`, as in c++; widening it to 32 bits changed sizeof(T) and where the body wraps.
+            type = deducedArgumentType(context, expression);
+            if (!type) return null;
         }
         type = context.programAnalysis.derefType(type);
         // Resolve through the caller's template bindings so the deduced type is concrete (ProposalDataType → ProposalDataV1<false>).
