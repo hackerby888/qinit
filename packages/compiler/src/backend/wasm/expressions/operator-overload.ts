@@ -7,6 +7,7 @@ import type { TemplateBindings } from "../../../semantics/types";
 import { addrIr, narrowCastIr } from "../memory/memory-operations";
 import { aheadOfExpression, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
 import { compileLibraryFunction } from "../calls/library-function-compiler";
+import { helperCallOps } from "../calls/library-call";
 
 // C++ resolves every operator through overload resolution, so the lowering asks the type what it declared: members first, then non-members at namespace scope.
 // m256i is the exception — its operators are declared at namespace scope too, but their bodies are x86 intrinsics the caller substitutes for instead.
@@ -530,4 +531,37 @@ export function tryLowerOverloadedOperator(context: FunctionEmissionContext, ope
     }
 
     return null;
+}
+
+// an operator a class declares is a call, so a statement runs it although nothing reads the result; false when nothing declares one for these operands.
+export function emitOverloadedOperatorStatement(context: FunctionEmissionContext, operatorName: string, left: Expression, right?: Expression): boolean {
+    const operands = right ? [right] : [];
+    const owner = operatorTarget(context, operatorName, left, operands.length);
+
+    if (owner) {
+        const called = callOperator(context, owner, operatorName, left, operands);
+
+        if (!called) return false;
+
+        // a void or struct result was emitted with its call; a scalar or reference result is a value still to place.
+        if (called.node && !called.aggregate) context.lines.push(`    ${watIr.serializeWatNode(watIr.operation("drop", called.node))}`);
+        return true;
+    }
+
+    const found = freeOperatorDeclaration(context, operatorName, [left, ...operands]);
+
+    if (!found) return false;
+
+    const info = found.owner
+        ? context.lowering.compileLibraryFunctionInstance(context, friendDefinition(found.key, found.declaration), [left, ...operands])
+        : compileLibraryFunction(context.programAnalysis, found.key, found.declaration, `${found.key}@${found.declaration.span?.line ?? 0}`);
+
+    if (!info) return false;
+
+    const { operands: lowered, spills } = helperCallOps(context, info, [left, ...operands]);
+    const destination = info.retAgg ? `${context.lowering.allocateScratchSlot(context, info.retAgg)} ` : "";
+    const call = `(call ${info.label} ${destination}${lowered})`;
+
+    context.lines.push(`    ${callThenWriteBacks(context, info.retIsValue ? `(drop ${call})` : call, WatNodeType.VOID, spills)}`);
+    return true;
 }

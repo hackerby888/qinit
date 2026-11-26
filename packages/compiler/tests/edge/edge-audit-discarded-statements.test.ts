@@ -20,6 +20,16 @@ const MEMBERS = `
   static uint64 addFive(uint64& target) { target += 5; return target; }
   static Pair makePair() { Pair pair{}; pair.first = 9; return pair; }
   static Pair bumpPair(uint64& target) { Pair pair{}; target += 5; return pair; }
+  struct Tally {
+    uint64 count;
+    bool operator>>(uint64& out) { out = count + 5; count++; return true; }
+    uint64 operator+(uint64 amount) { count += amount; return count; }
+    void operator-(uint64 amount) { count -= amount; }
+    Tally operator*(uint64 amount) { Tally copy; count += amount; copy.count = count; return copy; }
+    bool operator!() { count += 3; return count == 0; }
+    friend bool operator<<(Tally& tally, uint64 amount) { tally.count += amount; return true; }
+    friend void operator%(Tally& tally, uint64 amount) { tally.count += amount * 2; }
+  };
   typedef OracleNotificationInput<OI::Price> OnReply_input;
   typedef NoData OnReply_output;
   PRIVATE_PROCEDURE(OnReply) { state.mut().result = 5; }`;
@@ -30,7 +40,7 @@ struct CONTRACT_STATE_TYPE : public ContractBase {
   struct StateData { uint64 result; };
   ${MEMBERS}
   struct Go_input {}; struct Go_output {};
-  struct Go_locals { uint64 yes; uint64 no; uint64 value; uint64 index; Pair pair; Single single; Box box; OI::Price::OracleQuery query; sint64 queryId; };
+  struct Go_locals { uint64 yes; uint64 no; uint64 value; uint64 index; Pair pair; Single single; Box box; Tally tally; OI::Price::OracleQuery query; sint64 queryId; };
   PUBLIC_PROCEDURE_WITH_LOCALS(Go) { locals.yes = 1; state.mut().result = 7; ${body} }
   REGISTER_USER_FUNCTIONS_AND_PROCEDURES() { REGISTER_USER_PROCEDURE_NOTIFICATION(OnReply); REGISTER_USER_PROCEDURE(Go, 1); }
 };`;
@@ -58,6 +68,16 @@ const KEPT: Record<string, [string, bigint]> = {
     "for update with a short-circuit": ["for (locals.index = 0; locals.index < 3; locals.index++, locals.yes && (locals.value += 2)) {} state.mut().result = locals.value;", 6n],
     "oracle query as a statement": ["QUERY_ORACLE(OI::Price, locals.query, OnReply, 1000);", 5n],
     "oracle query as a value": ["locals.queryId = QUERY_ORACLE(OI::Price, locals.query, OnReply, 1000);", 5n],
+    // an operator a struct declares is a call: it runs although nothing reads what it returns.
+    "a member operator with an out-parameter": ["locals.tally >> locals.value; state.mut().result = locals.value * 10 + locals.tally.count;", 51n],
+    "a member operator filling a body local": ["uint64 seen = 0; locals.tally >> seen; state.mut().result = seen * 10 + locals.tally.count;", 51n],
+    "a member operator that changes its object": ["locals.tally + 4; state.mut().result = locals.tally.count;", 4n],
+    "a member operator that returns nothing": ["locals.tally.count = 9; locals.tally - 4; state.mut().result = locals.tally.count;", 5n],
+    "a member operator that returns its struct": ["locals.tally * 2; state.mut().result = locals.tally.count;", 2n],
+    "a unary member operator": ["!locals.tally; state.mut().result = locals.tally.count;", 3n],
+    "a friend operator": ["locals.tally << 6; state.mut().result = locals.tally.count;", 6n],
+    "a friend operator that returns nothing": ["locals.tally % 4; state.mut().result = locals.tally.count;", 8n],
+    "an operator call beside a call in its operand": ["locals.tally + addFive(locals.value); state.mut().result = locals.tally.count * 10 + locals.value;", 55n],
     "sizeof does not evaluate its operand": ["sizeof(locals.value++); state.mut().result = locals.value;", 0n],
     "a name alone": ["locals.value;", 7n],
     "arithmetic alone": ["locals.value + 1;", 7n],
