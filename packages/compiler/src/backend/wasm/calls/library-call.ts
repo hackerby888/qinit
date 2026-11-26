@@ -19,6 +19,8 @@ export function helperCallOps(
             const argument = callArguments[parameterIndex] ?? parameter.defaultValue;
             if (!argument) throw new Error(`${info.sourceNamespace ?? info.label} is missing required argument ${parameterIndex + 1}`);
             if (parameter.isAddr) {
+                // a null pointer is the address 0, not the address of a slot that holds 0.
+                if (argument.kind === AstKind.NULLPTR_LITERAL) return "(i32.const 0)";
                 return context.lowering.argAddr(
                     context,
                     argument,

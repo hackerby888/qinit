@@ -72,6 +72,7 @@ const MEMBERS = `${TYPE_HELPERS}
   static void setBoth(sint8& small, sint32& wide) { small = 5; wide = 6; }
   static void both(sint32& first, sint32& second) { first = 5; second = second + 1; }
   static void mixed(sint32& target, sint32 value) { target = value + 10; }
+  static uint64 isNull(sint32* target) { return target == nullptr ? 1 : 2; }
   static sint32 bumpH(sint32& target) { target += 1; return target; }
   static uint64 nextH(uint64& target) { target += 1; return 7; }
   static void addH(sint32& target, sint32 amount) { target += amount; }
@@ -318,6 +319,7 @@ const UNCHANGED: Rows = {
     "a field of a struct local": [`Holder holder; holder.narrow = -1; holder.wide = 0; five_sint32(holder.narrow); ${result("holder.narrow")}`, 5n],
     "a struct local": [`Pair pair; pair.first = 0; pair.second = 0; setPair(pair); ${result("pair.first * 10 + pair.second")}`, 56n],
     "a pointer local": [`sint32 list[2] = {-1, -1}; sint32* slot = &list[1]; setFivePointer(slot); ${result("list[1]")}`, 5n],
+    "nullptr to a helper": [result("isNull(nullptr)"), 1n],
     "nullptr to a method": [`${SETTER}${result("setter.isNull(nullptr)")}`, 1n],
     "a reference local bound to memory": [`locals.narrow = -1; sint32& alias = locals.narrow; alias = 5; ${result("locals.narrow")}`, 5n],
     "a reference result read from memory": [`${SETTER}locals.wide = 9; uint64 got = setter.sameWide(locals.wide); ${result("got")}`, 9n],
