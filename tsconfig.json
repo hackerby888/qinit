@@ -33,6 +33,7 @@
     "exclude": [
         "node_modules",
         "dist",
+        "core",
         "packages/vscode",
         "packages/*/tests/**/_probe_*",
         "packages/compiler/src/browser.ts",
