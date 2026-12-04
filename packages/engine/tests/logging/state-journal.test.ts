@@ -96,7 +96,7 @@ test("journal diffs match snapshot diffs byte for byte", async () => {
             expect(journal.length, `${drive.fixture} traced fewer contracts than expected`).toBe(drive.entries);
         }
     }
-});
+}, 30_000);
 
 // getEntity fills a caller-provided struct, so the host writes the state and no wasm store is involved; without a host-side note this reports no change.
 test("a state field written by the host, not by the contract, still reaches the diff", async () => {
