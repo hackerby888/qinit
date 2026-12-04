@@ -614,6 +614,13 @@ jobs:
                 --peers 127.0.0.1 --node-mode 3 --ticking-delay "$ticking_delay" > node.log 2>&1
             ) &
             node_pid=$!
+            # a crash report reads this: how the node's memory and mapping count moved up to the moment it died.
+            (
+              while kill -0 "$node_pid" 2>/dev/null; do
+                echo "$(date +%T) rss_kb=$(awk '/VmRSS/ { print $2 }' "/proc/$node_pid/status" 2>/dev/null) maps=$(wc -l < "/proc/$node_pid/maps" 2>/dev/null)"
+                sleep 10
+              done
+            ) > "$active_run_dir/watch.log" 2>&1 &
             if t=$(bash scripts/live-node/poll-node-json.sh "$QINIT_RPC/live/v1/tick-info" '.tickInfo.tick // .tick // 0' 50 3); then
               echo "node ticking at $t"
             else
@@ -700,6 +707,16 @@ jobs:
             done
           done
           [ $c1 -eq 0 ] && [ $c2 -eq 0 ] && [ $c3 -eq 0 ] && [ $c4 -eq 0 ] && [ $c5 -eq 0 ] && [ $c6 -eq 0 ] && [ $c7 -eq 0 ] && [ $c8 -eq 0 ] && [ $c9 -eq 0 ] && [ $c10 -eq 0 ]
+
+      # the 25-line tail above shows that a node died, not where: this resolves its stack trace against the binary built in this job.
+      - name: Report a node crash
+        if: failure()
+        run: |
+          for log in run-*/node.log; do
+            if grep -aq "Stack trace:" "$log"; then
+              bash scripts/live-node/report-node-crash.sh "$log" core/build-node/src/Qubic
+            fi
+          done
 
   # a contract's oracle queries answered through the cli on a simulator node: by hand, then from a rules file.
   # The simulator keeps real time and a subscription asks once a minute, so this takes about five minutes.
