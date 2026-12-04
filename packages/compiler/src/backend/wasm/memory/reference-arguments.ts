@@ -1,7 +1,7 @@
 // a scalar in a wasm local has no address, so a `T&` or `T*` parameter gets a scratch slot: copied in at the call and read back after it at the local's own width.
 // shared here so every call path applies the same rule.
 import { AstKind, CAST_TEMPLATE_NAMES, UnaryOp, WatNodeType } from "../../../shared/enums";
-import type { Expression } from "../../../ast";
+import type { Expression, TypeSpec } from "../../../ast";
 import { FunctionEmissionContext } from "../types";
 import * as watIr from "../wat-ir";
 
@@ -18,12 +18,15 @@ export function isScalarValueSlot(context: FunctionEmissionContext, name: string
     return !!parameter && !parameter.isAddr && parameter.wasmType === WatNodeType.I64;
 }
 
-function pointerCastOperand(expression: Expression): Expression | null {
-    if (expression.kind === AstKind.C_CAST && expression.type.kind === AstKind.POINTER) return expression.expression;
+// a cast to a pointer type, as its operand and the type it points at.
+function pointerCast(expression: Expression): { operand: Expression; pointee: TypeSpec } | null {
+    if (expression.kind === AstKind.C_CAST && expression.type.kind === AstKind.POINTER) return { operand: expression.expression, pointee: expression.type.pointee };
 
     const spelledAsTemplate = expression.kind === AstKind.TEMPLATE_CALL && expression.callee.kind === AstKind.IDENTIFIER && CAST_TEMPLATE_NAMES.has(expression.callee.name);
+    const target = spelledAsTemplate ? expression.templateArguments[0] : undefined;
+    const operand = spelledAsTemplate ? expression.callArguments[0] : undefined;
 
-    return spelledAsTemplate && expression.templateArguments[0]?.kind === AstKind.POINTER ? (expression.callArguments[0] ?? null) : null;
+    return target?.kind === AstKind.POINTER && operand ? { operand, pointee: target.pointee } : null;
 }
 
 // `x` and `(x)` name the variable.
@@ -38,9 +41,23 @@ function addressedVariable(expression: Expression): Identifier | null {
     if (expression.kind === AstKind.PAREN) return addressedVariable(expression.expression);
     if (expression.kind === AstKind.UNARY_OP && expression.operator === UnaryOp.ADDRESS_OF) return namedVariable(expression.argument);
 
-    const castOperand = pointerCastOperand(expression);
+    const cast = pointerCast(expression);
 
-    return castOperand ? addressedVariable(castOperand) : null;
+    return cast ? addressedVariable(cast.operand) : null;
+}
+
+// the outermost pointer cast decides what a read through the pointer sees.
+function outermostPointee(expression: Expression): TypeSpec | null {
+    if (expression.kind === AstKind.PAREN) return outermostPointee(expression.expression);
+
+    return pointerCast(expression)?.pointee ?? null;
+}
+
+// `*p` where p is `&x`, or a pointer cast of it, and x is a scalar local: the local, and the type the cast reads it at.
+export function scalarLocalBehindPointer(context: FunctionEmissionContext, pointer: Expression): { local: Identifier; pointee: TypeSpec | null } | null {
+    const local = addressedVariable(pointer);
+
+    return local && isScalarValueSlot(context, local.name) ? { local, pointee: outermostPointee(pointer) } : null;
 }
 
 // the variables an lvalue expression can end up naming: `++x`, `x = v`, `c ? a : b`.

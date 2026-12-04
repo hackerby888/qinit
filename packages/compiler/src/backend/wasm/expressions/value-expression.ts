@@ -1,7 +1,8 @@
 import { AstKind, UnaryOp, UnsupportedFeature, WatNodeType, CAST_TEMPLATE_NAMES, VALUE_CONVERTING_CAST } from "../../../shared/enums";
 import { SCALAR_SIZE } from "../abi/tables";
 import { describeShape } from "../calls/call-shape";
-import { narrowCastIr, lowerScalarLoad, isSignedScalarType } from "../memory/memory-operations";
+import { narrowCastIr, lowerScalarLoad, isSignedScalarType, addrIr } from "../memory/memory-operations";
+import { scalarLocalBehindPointer, scalarLocalNamedBy } from "../memory/reference-arguments";
 import { reportUnsupported } from "../../../semantics/unsupported";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression, VariableDecl } from "../../../ast";
@@ -15,6 +16,24 @@ function castTypeName(context: FunctionEmissionContext, type: TypeSpec | undefin
     if (!type) return undefined;
     const resolved = context.programAnalysis.substInBindings(type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
     return resolved.kind === AstKind.NAME ? resolved.name : undefined;
+}
+// a scalar local has no bytes to point at, so `*(T*)&x` is the local's value cut to T; a wider T would read past the variable.
+function readLocalAs(context: FunctionEmissionContext, local: Expression & { kind: AstKind.IDENTIFIER }, pointee: TypeSpec | null): watIr.WatNode {
+    const whole = lowerValueExpression(context, local);
+    if (!pointee) return whole;
+
+    const sizeOf = (type: TypeSpec | undefined): number | undefined => {
+        const storage = type ? context.programAnalysis.scalarStorageType(context.programAnalysis.substInBindings(type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS)) : undefined;
+
+        return storage?.kind === AstKind.NAME && storage.name !== "bool" ? SCALAR_SIZE[storage.name] : undefined;
+    };
+    const seenSize = sizeOf(pointee);
+    const ownSize = sizeOf(context.localVars.get(local.name)?.type ?? context.params?.get(local.name)?.type);
+    if (seenSize === undefined || ownSize === undefined || seenSize > ownSize) {
+        throw new Error(`cannot read scalar local '${local.name}' through a pointer to a type that is not an integer of its width or narrower`);
+    }
+
+    return narrowCastIr(whole, castTypeName(context, context.programAnalysis.scalarStorageType(pointee)));
 }
 export function lowerValueExpression(context: FunctionEmissionContext, expression: Expression): watIr.WatNode {
     if (
@@ -222,9 +241,19 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
                 if (resolvedAddress && resolvedAddress.size <= 8) {
                     return lowerScalarLoad(resolvedAddress.addr, resolvedAddress.size, isSignedScalarType(resolvedAddress.type, context.programAnalysis));
                 }
+                const behind = scalarLocalBehindPointer(context, expression.argument);
+                if (behind) return readLocalAs(context, behind.local, behind.pointee);
+            }
+            // an address is a number of its own, not the operand's value; a scalar local has none to give.
+            if (expression.operator === UnaryOp.ADDRESS_OF) {
+                const local = scalarLocalNamedBy(context, expression);
+                if (local) throw new Error(`cannot use the address of scalar local '${local}' as a value`);
+                const resolvedAddress = context.lowering.resolveExpressionAddress(context, expression.argument);
+                if (!resolvedAddress) throw new Error(`cannot take the address of this expression as a value`);
+                return watIr.operation("i64.extend_i32_u", addrIr(resolvedAddress.addr));
             }
             // Only a settled lvalue is safe to ask for a type: resolving a call materializes it, emitting the call before we know an overload wants it.
-            if (expression.operator !== UnaryOp.ADDRESS_OF && LVALUE_OPERAND_KINDS.has(expression.argument.kind)) {
+            if (LVALUE_OPERAND_KINDS.has(expression.argument.kind)) {
                 const overloaded = tryLowerOverloadedOperator(context, `operator${expression.operator}`, expression.argument);
                 if (overloaded) return overloaded;
             }

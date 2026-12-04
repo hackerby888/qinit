@@ -73,6 +73,7 @@ const MEMBERS = `${TYPE_HELPERS}
   static void both(sint32& first, sint32& second) { first = 5; second = second + 1; }
   static void mixed(sint32& target, sint32 value) { target = value + 10; }
   static uint64 isNull(sint32* target) { return target == nullptr ? 1 : 2; }
+  static uint64 lowHalf(uint64 held) { return *(uint32*)&held; }
   static sint32 bumpH(sint32& target) { target += 1; return target; }
   static uint64 nextH(uint64& target) { target += 1; return 7; }
   static void addH(sint32& target, sint32 amount) { target += amount; }
@@ -345,6 +346,39 @@ const UNCHANGED: Rows = {
     "setMemory on memory": [`locals.wide = 7; setMemory(locals.wide, 0); ${result("locals.wide + 3")}`, 3n],
 };
 
+// a scalar local has no bytes, so a read through its own address is its value cut to the pointee; the pattern has the top bit set at every width.
+const PATTERN = 0x8182838485868788n;
+const PATTERN_LOCAL = "uint64 value = 0x8182838485868788ULL; ";
+const READ_THROUGH: Rows = {
+    ...Object.fromEntries(
+        SCALAR_NAMES.flatMap((type) => [
+            [`${type} through a C cast`, [`${PATTERN_LOCAL}${type} got = *(${type}*)&value; ${result("got")}`, stored(type, PATTERN)]],
+            [`${type} through reinterpret_cast`, [`${PATTERN_LOCAL}${type} got = *reinterpret_cast<${type}*>(&value); ${result("got")}`, stored(type, PATTERN)]],
+        ]),
+    ),
+    "the address taken and read back": [`uint64 value = 7; ${result("*(&value)")}`, 7n],
+    "a sint32 local read as uint32": [`sint32 value = -1; ${result("*(uint32*)&value")}`, 4294967295n],
+    "a uint32 local read as sint32": [`uint32 value = 0xffffffff; sint64 got = *(sint32*)&value; ${result("got")}`, stored("sint64", -1n)],
+    "the outer of two casts decides": [`${PATTERN_LOCAL}${result("*(uint8*)(uint32*)&value")}`, 0x88n],
+    "a pointer to const": [`${PATTERN_LOCAL}${result("*(const uint32*)&value")}`, 0x85868788n],
+    "a typedef pointee": [`${PATTERN_LOCAL}Small16 got = *(Small16*)&value; ${result("got")}`, stored("sint16", PATTERN)],
+    "parentheses around the address": [`${PATTERN_LOCAL}${result("*((uint32*)(&value))")}`, 0x85868788n],
+    "a by-value parameter": [result("lowHalf(0x100000002ULL)"), 2n],
+    "a local of a for header": [`uint64 seen = 0; for (uint64 held = 0x100000002ULL; seen == 0;) { seen = *(uint32*)&held; } ${result("seen")}`, 2n],
+    "a field of locals, which has bytes": [`locals.wide = 0x100000002ULL; ${result("*(uint32*)&locals.wide")}`, 2n],
+    "an array element, which has bytes": [`uint64 list[2] = {0x100000002ULL, 0}; ${result("*(uint32*)&list[0]")}`, 2n],
+};
+
+// an address is a number of its own: never null, and equal only to itself.
+const ADDRESSES: Rows = {
+    "the address of a zero field is true": [`locals.wide = 0; ${result("&locals.wide ? 1 : 2")}`, 1n],
+    "the address of a zero field is not nullptr": [`locals.wide = 0; ${result("&locals.wide == nullptr ? 1 : 2")}`, 2n],
+    "the address of a zero field as a number": [`locals.wide = 0; uint64 got = (uint64)&locals.wide; ${result("got != 0 ? 1 : 2")}`, 1n],
+    "two equal fields have two addresses": [`locals.wide = 0; locals.narrow = 0; ${result("(void*)&locals.wide == (void*)&locals.narrow ? 1 : 2")}`, 2n],
+    "one field has one address": [`locals.wide = 0; ${result("(void*)&locals.wide == (void*)&locals.wide ? 1 : 2")}`, 1n],
+    "the address of an array element": [`uint64 list[2] = {0, 0}; ${result("&list[1] != &list[0] ? 1 : 2")}`, 1n],
+};
+
 const TABLES: Record<string, Rows> = {
     "the type of the local": { ...TYPES, ...OTHER_TYPES },
     "the kind of variable": VARIABLES,
@@ -358,6 +392,8 @@ const TABLES: Record<string, Rows> = {
     "templates and overloads": TEMPLATES,
     "generated names": NAMES,
     "what must not change": UNCHANGED,
+    "a scalar local read through its own address": READ_THROUGH,
+    "an address used as a value": ADDRESSES,
 };
 
 // what cannot be lowered is refused with a message; the rows of `UNCHANGED` are the controls that compile.
@@ -371,6 +407,14 @@ const REFUSED: Record<string, [string, RegExp]> = {
     "a pointer local bound to a scalar local": ["sint32 value = -1; sint32* slot = &value; *slot = 5;", /cannot bind 'slot' to a scalar local/],
     "a random step into a scalar local": ["uint64 value = 0; _rdrand64_step(&value);", /output is not addressable/],
     "setMemory on a scalar local": ["uint64 value = 7; setMemory(value, 0);", /is not addressable/],
+    "a scalar local's address as a condition": ["uint64 value = 0; state.mut().result = &value ? 1 : 2;", /cannot use the address of scalar local 'value' as a value/],
+    "a scalar local's address against nullptr": ["uint64 value = 0; state.mut().result = &value == nullptr ? 1 : 2;", /cannot use the address of scalar local 'value' as a value/],
+    "a scalar local's address as a number": ["uint64 value = 0; state.mut().result = (uint64)&value;", /cannot use the address of scalar local 'value' as a value/],
+    "a read wider than the local": ["uint32 value = 1; state.mut().result = *(uint64*)&value;", /cannot read scalar local 'value' through a pointer/],
+    "a bool read of a wider local": ["uint64 value = 1; state.mut().result = *(bool*)&value ? 1 : 2;", /cannot read scalar local 'value' through a pointer/],
+    "a write through a scalar local's address": ["uint64 value = 1; *(&value) = 5;", /unsupported assignment target/],
+    "a write through a cast of the address": ["uint64 value = 1; *(uint32*)&value = 5;", /unsupported assignment target/],
+    "an index into a scalar local's bytes": ["uint64 value = 1; state.mut().result = reinterpret_cast<uint8*>(&value)[2];", /unsupported subscript value/],
 };
 
 describe.skipIf(!HAS_CORE)("edge audit — scalar locals passed by reference", () => {
