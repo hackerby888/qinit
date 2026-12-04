@@ -2,7 +2,7 @@
 // wrappers so one options object drives either. Cached on everything that can change the emitted bytes.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildContractWithClang, buildContractWithTypeScript } from "@qinit/build";
@@ -163,7 +163,18 @@ export async function compileWith(env: CompileEnvironment, backend: Backend, req
         if (!mainHit) writeCache(env, mainKey, main);
         return { main, callee };
     } finally {
+        removeStagingDirectory(directory);
+    }
+}
+
+// bun reports every removal error it has no code for as EFAULT, and thrown from the finally it replaced a finished build with a harness error.
+// the build stands; the line says what was left behind so a nightly log shows the cause.
+function removeStagingDirectory(directory: string): void {
+    try {
         rmSync(directory, { recursive: true, force: true });
+    } catch (error: any) {
+        const left = existsSync(directory) ? readdirSync(directory).join(", ") || "empty" : "gone";
+        console.warn(`[solidity-port] could not remove ${directory}: ${String(error?.message ?? error)} (left: ${left})`);
     }
 }
 
