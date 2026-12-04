@@ -5,7 +5,7 @@ import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { FunctionEmissionContext } from "../types";
 import type { TypeSpec, Expression } from "../../../ast";
 import * as watIr from "../wat-ir";
-import { spillForMutableReference, type ReferenceSpills } from "./reference-arguments";
+import { spillForMutableReference, type ReferenceSpills, constReferenceTarget } from "./reference-arguments";
 // True if a type is an aggregate (id/m256i/struct/array) that lives in memory rather than an i64.
 export function isAggregate(context: FunctionEmissionContext, type: TypeSpec | null, size: number): boolean {
     if (!type) return size > 8;
@@ -51,6 +51,10 @@ export function argAddr(
         const spilled = spillForMutableReference(context, expression, spills ?? new Map());
         if (spilled && !spills) throw new Error("a scalar local is passed by mutable reference on a call path that cannot read it back");
         if (spilled) return spilled;
+    }
+    if (type && !targetAggregate && copyConstScalar) {
+        const named = constReferenceTarget(context, expression, type, spills);
+        if (named) return named;
     }
     const source = convertScalarToAggregate ? context.lowering.resolveExpressionAddress(context, expression) : null;
     const sourceAggregate =

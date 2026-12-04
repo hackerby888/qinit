@@ -464,7 +464,7 @@ function operatorArgumentNodes(context: FunctionEmissionContext, info: CompiledH
         if (parameter.isAddr) {
             const size = context.programAnalysis.sizeOfType(parameter.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
 
-            return addrIr(context.lowering.argAddr(context, argument, size, parameter.type, false, true, spills));
+            return addrIr(context.lowering.argAddr(context, argument, size, parameter.type, parameter.readOnlyRef === true, true, spills));
         }
 
         const declared = context.programAnalysis.derefType(parameter.type);

@@ -1,4 +1,5 @@
 import { AstKind, WatNodeType, type WatValueType } from "../../../shared/enums";
+import { writesThroughAParameter } from "../memory/reference-arguments";
 import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { firstInfidelitySince } from "../../../semantics/analysis-diagnostics";
 import { emitHelperFunction } from "../functions/function-emitter";
@@ -29,11 +30,14 @@ export function compileLibraryFunction(
         }
     }
     if (!fn || !fn.body) return null;
+    const keepsConstAddresses = writesThroughAParameter(fn.params);
     const params = fn.params.map((parameter) => {
         // Pass mutable scalar references by address for write-back.
         const isConstRef = parameter.type.kind === AstKind.REFERENCE && parameter.type.referentType?.kind === AstKind.CONST;
         const isPtrRef = (parameter.type.kind === AstKind.REFERENCE && !isConstRef) || parameter.type.kind === AstKind.POINTER;
-        const isAddr = isPtrRef || programAnalysis.isAggregateType(parameter.type);
+        const aggregate = programAnalysis.isAggregateType(parameter.type);
+        const readOnlyRef = isConstRef && !aggregate && keepsConstAddresses;
+        const isAddr = isPtrRef || aggregate || readOnlyRef;
         const byValAgg = isAddr && parameter.type.kind !== AstKind.REFERENCE && parameter.type.kind !== AstKind.POINTER;
         const wasmType: WatValueType = isAddr ? WatNodeType.I32 : WatNodeType.I64;
         return {
@@ -42,6 +46,7 @@ export function compileLibraryFunction(
             isAddr,
             type: programAnalysis.derefType(parameter.type),
             byValAgg,
+            readOnlyRef,
             defaultValue: parameter.defaultValue,
         };
     });
@@ -229,12 +234,14 @@ export function compileLibraryFunctionInstance(
     const key = `${def.name}@${def.span?.line ?? 0}<${keyArgs}>`;
     const cached = programAnalysis.helpers.get(key);
     if (cached) return cached;
+    const keepsConstAddresses = writesThroughAParameter(def.functionParameters ?? []);
     const params = (def.functionParameters ?? []).map((parameter) => {
         const concrete = programAnalysis.substInBindings(programAnalysis.derefType(parameter.type), bind);
         const aggregate = programAnalysis.isAggregateType(concrete);
         const constScalarRef = parameter.type.kind === AstKind.REFERENCE && parameter.type.referentType.kind === AstKind.CONST && !aggregate;
+        const readOnlyRef = constScalarRef && keepsConstAddresses;
         const isPtrRef = parameter.type.kind === AstKind.POINTER || (parameter.type.kind === AstKind.REFERENCE && !constScalarRef);
-        const isAddr = isPtrRef || aggregate;
+        const isAddr = isPtrRef || aggregate || readOnlyRef;
         const byValAgg = isAddr && !isPtrRef && aggregate;
         const wasmType: WatValueType = isAddr ? WatNodeType.I32 : WatNodeType.I64;
         return {
@@ -243,6 +250,7 @@ export function compileLibraryFunctionInstance(
             isAddr,
             type: concrete,
             byValAgg,
+            readOnlyRef,
             defaultValue: parameter.defaultValue,
         };
     });

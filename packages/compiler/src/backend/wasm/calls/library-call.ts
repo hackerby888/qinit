@@ -26,7 +26,7 @@ export function helperCallOps(
                     argument,
                     context.programAnalysis.sizeOfType(parameter.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS),
                     parameter.type,
-                    false,
+                    parameter.readOnlyRef === true,
                     true,
                     spills,
                 );

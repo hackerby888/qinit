@@ -5,7 +5,7 @@ import { addrIr } from "../memory/memory-operations";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression } from "../../../ast";
 import * as watIr from "../wat-ir";
-import { aheadOfExpression, callThenWriteBacks, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
+import { aheadOfExpression, callThenWriteBacks, constReferenceTarget, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
 export function emitThisCall(
     context: FunctionEmissionContext,
     expression: Expression & {
@@ -77,7 +77,9 @@ export function emitThisCall(
         if (methodArgument.kind === AstKind.NULLPTR_LITERAL) return fp.isAddr ? "(i32.const 0)" : "(i64.const 0)";
         if (!fp.isAddr) return context.lowering.emitValue(context, methodArgument);
         // a scalar local given to a mutable reference is asked first: emitAddress would answer with a member of the same name.
-        const spilled = fp.readOnlyRef === true ? null : spillForMutableReference(context, methodArgument, spills);
+        const referent = fp.concreteType ?? context.programAnalysis.derefType(fp.type);
+        const scalarConst = fp.readOnlyRef === true && !context.programAnalysis.isAggregateType(referent);
+        const spilled = scalarConst ? constReferenceTarget(context, methodArgument, referent, spills) : fp.readOnlyRef === true ? null : spillForMutableReference(context, methodArgument, spills);
         if (spilled) return spilled;
         const emittedAddress = context.lowering.emitAddress(context, methodArgument);
         if (emittedAddress) return emittedAddress;

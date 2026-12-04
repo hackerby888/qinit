@@ -28,13 +28,15 @@ const TYPE_HELPERS = SCALAR_NAMES.map(
     (type) => `
   static void five_${type}(${type}& target) { target = 5; }
   static void negate_${type}(${type}& target) { target = (${type})(0 - target); }
-  static void big_${type}(${type}& target) { target = (${type})0x1234567890ABCDEFULL; }`,
+  static void big_${type}(${type}& target) { target = (${type})0x1234567890ABCDEFULL; }
+  static void twice_${type}(${type}& target, const ${type}& amount) { target += amount; target += amount; }`,
 ).join("");
 
 const BEFORE = `
 namespace SpillTools {
   inline void five32(sint32& target) { target = 5; }
   inline void five64(sint64& target) { target = 5; }
+  inline void addTwice64(uint64& target, const uint64& amount) { target += amount; target += amount; }
 }
 struct Probe { uint64 a; };
 inline bool operator>>(const Probe& probe, sint32& out) { out = 5; return true; }`;
@@ -74,6 +76,25 @@ const MEMBERS = `${TYPE_HELPERS}
   static void mixed(sint32& target, sint32 value) { target = value + 10; }
   static uint64 isNull(sint32* target) { return target == nullptr ? 1 : 2; }
   static uint64 lowHalf(uint64 held) { return *(uint32*)&held; }
+  static void addTwice(uint64& target, const uint64& amount) { target += amount; target += amount; }
+  static void addTwiceReversed(const uint64& amount, uint64& target) { target += amount; target += amount; }
+  static void addBoth(const uint64& first, uint64& target, const uint64& second) { target += first; target += second; }
+  static uint64 readAfter(uint64& target, const uint64& seen) { target = 9; return seen; }
+  static uint64 relayRead(uint64& target, const uint64& seen) { target = 9; return addOne(seen); }
+  static void relayTwo(uint64& target, const uint64& amount) { addTwice(target, amount); }
+  static uint64 viaParameterTwice(uint64 held) { addTwice(held, held); return held; }
+  static void viaReference(uint64& held) { addTwice(held, held); }
+  static void addWide(sint32& target, const sint64& amount) { target += (sint32)amount; target += (sint32)amount; }
+  static void addDefault(uint64& target, const uint64& amount = 5) { target += amount; }
+  static uint64 sumConst(const uint64& first, const uint64& second) { return first + second; }
+  template <typename T> static void addTwiceT(T& target, const T& amount) { target += amount; target += amount; }
+  struct Acc {
+    uint64 total;
+    void addTwiceSelf(const uint64& amount) { total += amount; total += amount; }
+    void addTwice(uint64& target, const uint64& amount) { target += amount; target += amount; }
+    void relay(uint64& out) { uint64 held = 1; addTwice(held, held); out = held; }
+    Acc& chain(uint64& target, const uint64& amount) { target += amount; target += amount; return *this; }
+  };
   static sint32 bumpH(sint32& target) { target += 1; return target; }
   static uint64 nextH(uint64& target) { target += 1; return 7; }
   static void addH(sint32& target, sint32 amount) { target += amount; }
@@ -84,7 +105,7 @@ const MEMBERS = `${TYPE_HELPERS}
   template <typename T> static void addCap(T& target) { target += 100; if (target > 255) { target = 1; } }
   template <typename T> static uint64 widthOf(T& target) { return sizeof(T); }
   template <typename T> static T twice(T value) { return value + value; }
-  struct Owner { static void five32(sint32& target) { target = 5; } static void five64(sint64& target) { target = 5; } };
+  struct Owner { static void five32(sint32& target) { target = 5; } static void five64(sint64& target) { target = 5; } static void addTwice(uint64& target, const uint64& amount) { target += amount; target += amount; } };
   struct Taker { uint64 seen; Taker(sint32& target) { target = 5; seen = 1; } };
   struct Maker { uint64 seen; Maker() { sint32 held = -1; five_sint32(held); seen = held; } };
   struct Reader { uint64 reads; bool operator>>(sint32& out) { out = 5; reads++; return true; } };
@@ -379,6 +400,51 @@ const ADDRESSES: Rows = {
     "the address of an array element": [`uint64 list[2] = {0, 0}; ${result("&list[1] != &list[0] ? 1 : 2")}`, 1n],
 };
 
+// C++ hands the callee one object twice, so a write through the mutable reference shows through the const one: 1 added to itself twice is 4, and 3 with a copy.
+const ONE = "uint64 value = 1; ";
+const ACC = "Acc acc; acc.total = 0; ";
+const ALIASED: Rows = {
+    ...Object.fromEntries(SCALAR_NAMES.map((type) => [`a ${type} local`, [`${type} value = 1; twice_${type}(value, value); ${result("value")}`, 4n]])),
+    "a negative sint8 local": [`sint8 value = -3; twice_sint8(value, value); ${result("value")}`, stored("sint8", -12n)],
+    "a local, the const reference listed first": [`${ONE}addTwiceReversed(value, value); ${result("value")}`, 4n],
+    "a local between two const references": [`${ONE}addBoth(value, value, value); ${result("value")}`, 4n],
+    "a local: the const reference sees the write": [`${ONE}uint64 got = readAfter(value, value); ${result("got * 10 + value")}`, 99n],
+    "a local: the const reference passed on after the write": [`${ONE}uint64 got = relayRead(value, value); ${result("got")}`, 10n],
+    "a field of locals": [`locals.wide = 1; addTwice(locals.wide, locals.wide); ${result("locals.wide")}`, 4n],
+    "a field of locals: the const reference sees the write": [`locals.wide = 1; uint64 got = readAfter(locals.wide, locals.wide); ${result("got * 10 + locals.wide")}`, 99n],
+    "a field of state": ["state.mut().result = 1; addTwice(state.mut().result, state.get().result);", 4n],
+    "a field of a struct local": [`Pair pair; pair.first = 1; pair.second = 0; addTwice(pair.first, pair.first); ${result("pair.first")}`, 4n],
+    "one array element": [`uint64 list[2] = {7, 1}; addTwice(list[1], list[1]); ${result("list[1] * 10 + list[0]")}`, 47n],
+    "one array element under two index names": [`uint64 list[2] = {7, 1}; uint64 at = 1; uint64 same = 1; addTwice(list[at], list[same]); ${result("list[1]")}`, 4n],
+    "a by-value parameter": [result("viaParameterTwice(1)"), 4n],
+    "a reference parameter passed on twice": [`${ONE}viaReference(value); ${result("value")}`, 4n],
+    "two references to one local passed on": [`${ONE}relayTwo(value, value); ${result("value")}`, 4n],
+    "a local of a for header": [`uint64 seen = 0; for (uint64 held = 1; seen == 0;) { addTwice(held, held); seen = held; } ${result("seen")}`, 4n],
+    "three rounds in a loop": [`${ONE}for (uint64 round = 0; round < 3; round++) { addTwice(value, value); } ${result("value")}`, 64n],
+    "a free function in a namespace": [`${ONE}SpillTools::addTwice64(value, value); ${result("value")}`, 4n],
+    "a template helper": [`${ONE}addTwiceT(value, value); ${result("value")}`, 4n],
+    "a static member of a struct": [`${ONE}Owner::addTwice(value, value); ${result("value")}`, 4n],
+    "a method": [`${ACC}${ONE}acc.addTwice(value, value); ${result("value")}`, 4n],
+    "a method given a field of locals": [`${ACC}locals.wide = 1; acc.addTwice(locals.wide, locals.wide); ${result("locals.wide")}`, 4n],
+    "a method given its own member": [`Acc acc; acc.total = 1; acc.addTwiceSelf(acc.total); ${result("acc.total")}`, 4n],
+    "a method that returns its object": [`${ACC}${ONE}acc.chain(value, value); ${result("value")}`, 4n],
+    "a method calling its sibling": [`${ACC}uint64 out = 0; acc.relay(out); ${result("out")}`, 4n],
+};
+
+// here C++ binds the const reference to a temporary, so the callee keeps the value it was called with.
+const NOT_ALIASED: Rows = {
+    "two different locals": [`${ONE}uint64 other = 2; addTwice(value, other); ${result("value * 10 + other")}`, 52n],
+    "a literal": [`${ONE}addTwice(value, 5); ${result("value")}`, 11n],
+    "an expression over the same local": [`${ONE}addTwice(value, value + 0); ${result("value")}`, 3n],
+    "a cast of the same local": [`${ONE}addTwice(value, (uint64)value); ${result("value")}`, 3n],
+    "a call result": [`${ONE}addTwice(value, addOne(1)); ${result("value")}`, 5n],
+    "a wider const reference to the same local": [`sint32 value = 1; addWide(value, value); ${result("value")}`, 3n],
+    "a wider const reference to the same field": [`locals.narrow = 1; addWide(locals.narrow, locals.narrow); ${result("locals.narrow")}`, 3n],
+    "an expression over a field of locals": [`locals.wide = 1; addTwice(locals.wide, locals.wide + 0); ${result("locals.wide")}`, 3n],
+    "a default argument": [`${ONE}addDefault(value); ${result("value")}`, 6n],
+    "a helper with const references only": [`${ONE}${result("sumConst(value, value)")}`, 2n],
+};
+
 const TABLES: Record<string, Rows> = {
     "the type of the local": { ...TYPES, ...OTHER_TYPES },
     "the kind of variable": VARIABLES,
@@ -392,6 +458,8 @@ const TABLES: Record<string, Rows> = {
     "templates and overloads": TEMPLATES,
     "generated names": NAMES,
     "what must not change": UNCHANGED,
+    "one object behind a mutable and a const reference": ALIASED,
+    "a const reference bound to a temporary": NOT_ALIASED,
     "a scalar local read through its own address": READ_THROUGH,
     "an address used as a value": ADDRESSES,
 };

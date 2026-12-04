@@ -2,7 +2,8 @@
 // shared here so every call path applies the same rule.
 import { AstKind, CAST_TEMPLATE_NAMES, UnaryOp, WatNodeType } from "../../../shared/enums";
 import type { Expression, TypeSpec } from "../../../ast";
-import { FunctionEmissionContext } from "../types";
+import { SCALAR_SIZE } from "../abi/tables";
+import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import * as watIr from "../wat-ir";
 
 // the slots one call hands out, by local: the address passed, the copy-in run at the call and the read-back run after it.
@@ -91,6 +92,72 @@ export function scalarLocalNamedBy(context: FunctionEmissionContext, expression:
     return spilledVariable(context, expression)?.name ?? null;
 }
 
+// a helper reads a `const T&` scalar as a value, which is a snapshot; one that can also write through a reference or pointer may be handed the same object twice, so there it keeps the address.
+export function writesThroughAParameter(parameters: readonly { type: TypeSpec }[]): boolean {
+    return parameters.some((parameter) => parameter.type.kind === AstKind.POINTER || (parameter.type.kind === AstKind.REFERENCE && parameter.type.referentType.kind !== AstKind.CONST));
+}
+
+// the slot a call gave a local bound only to const references so far, so a mutable reference listed later takes the same one.
+const constSlots = new WeakMap<ReferenceSpills, Map<string, watIr.WatNode>>();
+
+function sameScalarType(context: FunctionEmissionContext, left: TypeSpec | null | undefined, right: TypeSpec): boolean {
+    if (!left) return false;
+
+    const storage = (type: TypeSpec) => context.programAnalysis.scalarStorageType(context.programAnalysis.substInBindings(type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS));
+    const [first, second] = [storage(left), storage(right)];
+
+    return first.kind === AstKind.NAME && second.kind === AstKind.NAME && first.name === second.name && first.name !== "bit" && SCALAR_SIZE[first.name] !== undefined;
+}
+
+// an lvalue whose address can be asked for without running anything: a name, a field, an element at a plain index, the contract state.
+function isSettledLvalue(expression: Expression): boolean {
+    switch (expression.kind) {
+        case AstKind.PAREN:
+            return isSettledLvalue(expression.expression);
+        case AstKind.IDENTIFIER:
+            return true;
+        case AstKind.MEMBER_ACCESS:
+            return isSettledLvalue(expression.object);
+        case AstKind.SUBSCRIPT:
+            return isSettledLvalue(expression.object) && (expression.index.kind === AstKind.INT_LITERAL || isSettledLvalue(expression.index));
+        case AstKind.CALL:
+            return expression.callArguments.length === 0 && expression.callee.kind === AstKind.MEMBER_ACCESS && expression.callee.object.kind === AstKind.IDENTIFIER && expression.callee.object.name === "state";
+        default:
+            return false;
+    }
+}
+
+// a const reference names its argument when the two have one type: a scalar local through the slot a mutable reference to it shares, memory through its own address.
+// null for any other argument: C++ converts that into a temporary, and the caller copies it.
+export function constReferenceTarget(context: FunctionEmissionContext, argument: Expression, type: TypeSpec, spills: ReferenceSpills | undefined): string | null {
+    const local = namedVariable(argument);
+
+    if (local && isScalarValueSlot(context, local.name)) {
+        const declared = context.localVars.get(local.name)?.type ?? context.params?.get(local.name)?.type;
+        if (!spills || !sameScalarType(context, declared, type)) return null;
+
+        const spilled = spills.get(local.name);
+        if (spilled) return spilled.addr;
+
+        const slots = constSlots.get(spills) ?? new Map<string, watIr.WatNode>();
+        constSlots.set(spills, slots);
+
+        if (!slots.has(local.name)) {
+            const slot = context.lowering.allocateScratchSlotNode(context, 8);
+            context.lines.push(`    ${watIr.serializeWatNode(watIr.rawStore("i64.store", null, slot, context.lowering.lowerValueExpression(context, local)))}`);
+            slots.set(local.name, slot);
+        }
+
+        return watIr.serializeWatNode(slots.get(local.name)!);
+    }
+
+    if (!isSettledLvalue(argument)) return null;
+
+    const source = context.lowering.resolveExpressionAddress(context, argument);
+
+    return source && sameScalarType(context, source.type, type) ? source.addr : null;
+}
+
 // one slot per local per call, since two references to it name one object; null when the argument is no scalar local.
 export function spillForMutableReference(context: FunctionEmissionContext, argument: Expression, spills: ReferenceSpills): string | null {
     const source = spilledVariable(context, argument);
@@ -106,7 +173,7 @@ export function spillForMutableReference(context: FunctionEmissionContext, argum
     const known = spills.get(source.name);
     if (known) return known.addr;
 
-    const slot = context.lowering.allocateScratchSlotNode(context, 8);
+    const slot = constSlots.get(spills)?.get(source.name) ?? context.lowering.allocateScratchSlotNode(context, 8);
     const readBack = context.lowering.narrowLocalValue(context, source.name, watIr.rawLoad("i64.load", null, slot));
     const spill = {
         addr: watIr.serializeWatNode(slot),

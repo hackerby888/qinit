@@ -1,4 +1,5 @@
 import { AstKind, WatNodeType, type WatValueType } from "../../../shared/enums";
+import { writesThroughAParameter } from "../memory/reference-arguments";
 import type { ProgramAnalysis } from "../../../semantics/program-analysis";
 import type { FunctionDecl, StructDecl } from "../../../ast";
 import type { CompiledHelperMetadata } from "../types";
@@ -80,10 +81,13 @@ function registerPrivateFunction(programAnalysis: ProgramAnalysis, declaration: 
 }
 
 function registerHelperFunction(programAnalysis: ProgramAnalysis, declaration: FunctionDecl): CompiledHelperMetadata {
+    const keepsConstAddresses = writesThroughAParameter(declaration.params);
     const parameters = declaration.params.map((parameter) => {
         const isConstReference = parameter.type.kind === AstKind.REFERENCE && parameter.type.referentType?.kind === AstKind.CONST;
         const isPointerOrMutableReference = (parameter.type.kind === AstKind.REFERENCE && !isConstReference) || parameter.type.kind === AstKind.POINTER;
-        const isAddress = isPointerOrMutableReference || programAnalysis.isAggregateType(parameter.type);
+        const isAggregate = programAnalysis.isAggregateType(parameter.type);
+        const readOnlyRef = isConstReference && !isAggregate && keepsConstAddresses;
+        const isAddress = isPointerOrMutableReference || isAggregate || readOnlyRef;
         const isByValueAggregate = isAddress && parameter.type.kind !== AstKind.REFERENCE && parameter.type.kind !== AstKind.POINTER;
         const wasmType: WatValueType = isAddress ? WatNodeType.I32 : WatNodeType.I64;
 
@@ -93,6 +97,7 @@ function registerHelperFunction(programAnalysis: ProgramAnalysis, declaration: F
             isAddr: isAddress,
             type: programAnalysis.derefType(parameter.type),
             byValAgg: isByValueAggregate,
+            readOnlyRef,
             defaultValue: parameter.defaultValue,
         };
     });
