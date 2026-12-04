@@ -166,6 +166,23 @@ const WITH_REFERENCES: Rows = {
     "a narrow local passed by reference in each block": [`{ sint8 held = -1; five8(held); ${set} } { sint32 held = -1; five32(held); ${add} }`, 10n],
 };
 
+// every declarator of a for header belongs to the loop: set once before the first round, kept across rounds, and gone after the last.
+const FOR_HEADERS: Rows = {
+    "two declarators, both stepped": [`uint64 sum = 0; for (uint64 at = 0, step = 10; at < 3; at++, step++) { sum += step; } ${result("sum")}`, 33n],
+    "the second changed in the body": [`uint64 sum = 0; for (uint64 at = 0, step = 10; at < 3; at++) { sum += step; step += 5; } ${result("sum")}`, 45n],
+    "three declarators": [`uint64 sum = 0; for (uint64 at = 0, step = 10, far = 100; at < 2; at++, step++, far++) { sum += step + far; } ${result("sum")}`, 222n],
+    "the second as the bound": [`uint64 sum = 0; for (uint64 at = 0, end = 3; at < end; at++) { sum += 1; } ${result("sum")}`, 3n],
+    "the second set from the first": [`uint64 sum = 0; for (uint64 at = 2, step = at * 10; at < 4; at++) { sum += step; } ${result("sum")}`, 40n],
+    "the second hides an outer local": [`uint64 step = 100; uint64 sum = 0; for (uint64 at = 0, step = 1; at < 2; at++) { sum += step; } ${result("sum * 1000 + step")}`, 2100n],
+    "two loops with two types for the second": [`uint64 sum = 0; for (uint64 at = 0, held = 300; at < 1; at++) { sum += held; } for (uint8 at = 0, held = 200; at < 1; at++) { held += 100; sum += held; } ${result("sum")}`, 344n],
+    "a narrow second that wraps": [`uint64 sum = 0; for (uint8 at = 0, small = 250; at < 3; at++) { small += 4; sum += small; } ${result("sum")}`, 262n],
+    "nested loops, two declarators each": [`uint64 sum = 0; for (uint64 a = 0, b = 10; a < 2; a++, b++) { for (uint64 c = 0, d = 100; c < 2; c++, d++) { sum += b + d; } } ${result("sum")}`, 444n],
+    "an array as the second declarator": [`uint64 sum = 0; for (uint64 at = 0, list[2] = {5, 6}; at < 2; at++) { sum += list[at]; } ${result("sum")}`, 11n],
+    "the second passed by reference": [`uint64 sum = 0; for (sint32 at = 0, held = -1; at < 1; at++) { five32(held); sum = held; } ${result("sum")}`, 5n],
+    "an expression list in place of a declaration": [`uint64 a; uint64 b; uint64 sum = 0; for (a = 0, b = 10; a < 3; a++, b++) { sum += b; } ${result("sum")}`, 33n],
+    "two declarators in a statement inside the body": [`uint64 sum = 0; for (uint64 at = 0; at < 3; at++) { const uint64 one = 1, two = 2; sum += one + two; } ${result("sum")}`, 9n],
+};
+
 // what already worked must stay as it is.
 const UNCHANGED: Rows = {
     "the same type in both blocks": ["{ uint64 held = 300; state.mut().result = held; } { uint64 held = 44; state.mut().result += held; }", 344n],
@@ -183,6 +200,7 @@ const TABLES: Record<string, Rows> = {
     "the kind of function body": BODIES,
     "a local against an outer name": OUTER_NAMES,
     "with a reference": WITH_REFERENCES,
+    "the declarators of a for header": FOR_HEADERS,
     "what must not change": UNCHANGED,
 };
 
@@ -194,6 +212,8 @@ const REFUSED: Record<string, [string, string, RegExp]> = {
     "a use after the block closed": ["{ uint64 held = 1; } state.mut().result = held;", "", /'held' is used before its declaration/],
     "a use between a closed block and a later declaration": ["{ uint8 held = 1; } state.mut().result = held; uint64 held = 2;", "", /'held' is used before its declaration/],
     "a local that redeclares a parameter": ["state.mut().result = again(1);", "static uint64 again(uint64 value) { uint64 value = 2; return value; }", /'value' is already declared in this scope/],
+    "a second for declarator used after its loop": ["for (uint64 at = 0, step = 1; at < 1; at++) { } state.mut().result = step;", "", /'step' is used before its declaration/],
+    "the same name twice in a for header": ["for (uint64 at = 0, at = 1; at < 2; at++) { }", "", /'at' is already declared in this scope/],
     "a static local in a second block": ["{ uint8 held = 1; } { static uint64 held = 2; }", "", /static local variable 'held' is not allowed/],
     // type names are kept program-wide: a second meaning for one is refused, never given the first one's layout.
     "two structs of one name in two bodies": ["struct Local { uint64 x; uint64 y; }; Local made; made.x = 1; made.y = 2; state.mut().result = sizeof(Local) + other();", "static uint64 other() { struct Local { uint64 x; }; Local made; made.x = 5; return sizeof(Local); }", /struct 'Local' is declared in a function body/],

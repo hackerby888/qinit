@@ -16,6 +16,20 @@ export class StatementParser {
         }
     }
 
+    // `uint64 x = 1, y = 3;` queues its later declarators; with them the declaration becomes one synthetic compound, which opens no scope.
+    private declarationStatement(declaration: Declaration, span: Statement["span"]): Statement {
+        const first: Statement = { kind: AstKind.DECLARATION, declaration, span };
+        if (!this.parser.state.pendingDeclarations.length) {
+            return first;
+        }
+        const statements: Statement[] = [first];
+        while (this.parser.state.pendingDeclarations.length) {
+            const queued = this.parser.state.pendingDeclarations.shift()!;
+            statements.push({ kind: AstKind.DECLARATION, declaration: queued, span: (queued as any).span ?? this.parser.state.peek().span });
+        }
+        return { kind: AstKind.COMPOUND, body: statements, span: this.parser.state.peek().span, synthetic: true } as Statement;
+    }
+
     parseStatement(): Statement {
         const tok = this.parser.state.peek();
         // Compound
@@ -101,35 +115,7 @@ export class StatementParser {
         ) {
             const declaration = this.parseLocalDeclaration();
             if (declaration) {
-                // Drain queued declarators into a synthetic compound statement.
-                if (this.parser.state.pendingDeclarations.length) {
-                    const statements: Statement[] = [
-                        {
-                            kind: AstKind.DECLARATION,
-                            declaration,
-                            span: this.parser.state.peek().span,
-                        },
-                    ];
-                    while (this.parser.state.pendingDeclarations.length) {
-                        const declaration = this.parser.state.pendingDeclarations.shift()!;
-                        statements.push({
-                            kind: AstKind.DECLARATION,
-                            declaration: declaration,
-                            span: (declaration as any).span ?? this.parser.state.peek().span,
-                        });
-                    }
-                    return {
-                        kind: AstKind.COMPOUND,
-                        body: statements,
-                        span: this.parser.state.peek().span,
-                        synthetic: true,
-                    } as Statement;
-                }
-                return {
-                    kind: AstKind.DECLARATION,
-                    declaration,
-                    span: this.parser.state.peek().span,
-                };
+                return this.declarationStatement(declaration, this.parser.state.peek().span);
             }
         }
         // Expression statement
@@ -191,11 +177,7 @@ export class StatementParser {
             if (isTypeKeyword(this.parser.state.peek().kind) || this.parser.expressions.looksLikeLocalDecl()) {
                 const declaration = this.parseLocalDeclaration();
                 if (declaration) {
-                    initializer = {
-                        kind: AstKind.DECLARATION,
-                        declaration,
-                        span: declaration.span ?? this.parser.state.peek().span,
-                    };
+                    initializer = this.declarationStatement(declaration, declaration.span ?? this.parser.state.peek().span);
                 }
             } else {
                 // the init clause may be a comma sequence of assignments: for (a = x, b = 0; ...).
