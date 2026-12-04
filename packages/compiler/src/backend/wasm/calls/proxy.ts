@@ -53,7 +53,7 @@ export function emitProposalProxyCall(
     const target = resolveProxyTarget(context, xExpr);
     if (!target) return null;
     const proxyClass = PROXY_PROCEDURE_METHODS.has(method) ? "QpiContextProposalProcedureCall" : "QpiContextProposalFunctionCall";
-    const cm = compileProxyMethod(context.programAnalysis, target.pvType, proxyClass, method);
+    const cm = compileProxyMethod(context.programAnalysis, target.pvType, proxyClass, method, proxyOverload(context, target.pvType, proxyClass, method, expression.callArguments));
     if (!cm) return null;
     return callProxy(context, cm, target.addr, target.pvType, expression.callArguments, valueWanted);
 }
@@ -79,7 +79,7 @@ export function emitProposalProxyAddr(
     const target = resolveProxyTarget(context, xExpr);
     if (!target) return null;
     const proxyClass = PROXY_PROCEDURE_METHODS.has(method) ? "QpiContextProposalProcedureCall" : "QpiContextProposalFunctionCall";
-    const cm = compileProxyMethod(context.programAnalysis, target.pvType, proxyClass, method);
+    const cm = compileProxyMethod(context.programAnalysis, target.pvType, proxyClass, method, proxyOverload(context, target.pvType, proxyClass, method, expression.callArguments));
     if (!cm || !cm.retAgg) return null;
     const bind = context.programAnalysis.bindContainer(target.pvType.name, target.pvType.callArguments);
     const methodArgumentOperands = cm.functionParameters.map((methodParameter, methodParameterIndex) => {
@@ -118,7 +118,7 @@ export function emitProxySiblingCall(
     if (!known) return null;
     const pvType = context.refLocals?.get("pv");
     if (!pvType || pvType.kind !== AstKind.TEMPLATE_INSTANCE) return null;
-    const cm = compileProxyMethod(context.programAnalysis, pvType, context.proxyClass, method);
+    const cm = compileProxyMethod(context.programAnalysis, pvType, context.proxyClass, method, proxyOverload(context, pvType, context.proxyClass, method, expression.callArguments));
     if (!cm) return null;
     return callProxy(context, cm, "(local.get $pv)", pvType, expression.callArguments, valueWanted);
 }
@@ -169,6 +169,61 @@ export function callProxy(
     );
     return "";
 }
+// the two type parameters every proposal proxy class is declared with.
+function proxyBindings(pvType: TypeSpec & { kind: AstKind.TEMPLATE_INSTANCE }): TemplateBindings {
+    const [proposalHandlingType, proposalDataType] = pvType.callArguments;
+
+    return {
+        types: new Map([
+            ["ProposerAndVoterHandlingType", proposalHandlingType],
+            ["ProposalDataType", proposalDataType],
+        ]),
+        values: new Map(),
+        structs: new Map(),
+    };
+}
+
+// `vote(voter, one vote)` and `vote(voter, several votes)` share a name and an arity, so the struct arguments say which one a call names.
+// undefined when the method has one definition; a call that fits none, or more than one, is refused.
+function proxyOverload(
+    context: FunctionEmissionContext,
+    pvType: TypeSpec & { kind: AstKind.TEMPLATE_INSTANCE },
+    proxyClass: string,
+    method: string,
+    callArguments: Expression[],
+): FunctionTemplateDecl | undefined {
+    const arityKey = `${method}/${callArguments.length}`;
+    const methods = [proxyClass, "QpiContextProposalFunctionCall"].map((owner) => context.programAnalysis.templateMethods.get(owner)).find((owned) => owned?.has(arityKey));
+    const candidates = methods ? [...methods].filter(([key]) => key === arityKey || key.startsWith(`${arityKey}+`)).map(([, definition]) => definition) : [];
+    if (candidates.length < 2) return undefined;
+
+    const bind = proxyBindings(pvType);
+    const structKey = (type: TypeSpec | null | undefined, bindings: TemplateBindings): string | null => {
+        const resolved = type ? context.programAnalysis.resolveType(context.programAnalysis.substInBindings(context.programAnalysis.derefType(type), bindings), bindings) : null;
+
+        return resolved && context.programAnalysis.isAggregateType(resolved) ? context.programAnalysis.typeKey(resolved) : null;
+    };
+    // an entry's `input`, `output` and `locals` resolve to a layout with no type name, so those are matched by size.
+    const argumentShapes = callArguments.map((argument) => {
+        const resolved = context.lowering.resolveExpressionAddress(context, argument);
+
+        return { key: structKey(resolved?.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS), size: resolved && !resolved.type ? resolved.size : null };
+    });
+    const fitting = candidates.filter((candidate) =>
+        (candidate.functionParameters ?? []).every((parameter, index) => {
+            const wanted = structKey(parameter.type, bind);
+            const given = argumentShapes[index];
+            if (wanted === null || !given) return true;
+            if (given.key !== null) return wanted === given.key;
+
+            return given.size === null || given.size === context.programAnalysis.sizeOfType(context.programAnalysis.substInBindings(context.programAnalysis.derefType(parameter.type), bind), bind);
+        }),
+    );
+    if (fitting.length !== 1) throw new Error(`cannot tell which ${proxyClass}::${method} overload this call names: ${fitting.length} of ${candidates.length} fit its arguments`);
+
+    return fitting[0];
+}
+
 // Compile or reuse a ProposalVoting proxy method from its qpi.h body.
 export function compileProxyMethod(
     programAnalysis: ProgramAnalysis,
@@ -177,22 +232,17 @@ export function compileProxyMethod(
     },
     proxyClass: string,
     method: string,
+    overload?: FunctionTemplateDecl,
 ): CompiledMethod | null {
-    let def = programAnalysis.templateMethods.get(proxyClass)?.get(method);
+    let def = overload ?? programAnalysis.templateMethods.get(proxyClass)?.get(method);
     if (!def) def = programAnalysis.templateMethods.get("QpiContextProposalFunctionCall")?.get(method); // FunctionCall base
     if (!def || !def.body) return null;
     const [proposalHandlingType, proposalDataType] = pvType.callArguments;
-    const cacheKey = `proxy:${proxyClass}<${programAnalysis.typeKeyOf(proposalHandlingType)},${programAnalysis.typeKeyOf(proposalDataType)}>::${method}`;
+    const overloadSuffix = overload ? `@${overload.span?.line ?? 0}` : "";
+    const cacheKey = `proxy:${proxyClass}<${programAnalysis.typeKeyOf(proposalHandlingType)},${programAnalysis.typeKeyOf(proposalDataType)}>::${method}${overloadSuffix}`;
     const cached = programAnalysis.compiledMethods.get(cacheKey);
     if (cached) return cached;
-    const bind: TemplateBindings = {
-        types: new Map([
-            ["ProposerAndVoterHandlingType", proposalHandlingType],
-            ["ProposalDataType", proposalDataType],
-        ]),
-        values: new Map(),
-        structs: new Map(),
-    };
+    const bind = proxyBindings(pvType);
     const functionParameters = (def.functionParameters ?? []).map((parameter) => classifyMethodParam(programAnalysis, parameter, bind));
     const retT = programAnalysis.substInBindings(programAnalysis.derefType(def.returnType), bind);
     const isAggRet = !programAnalysis.isVoidType(def.returnType) && programAnalysis.isAggregateType(retT);
