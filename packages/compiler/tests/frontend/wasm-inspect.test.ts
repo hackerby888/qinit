@@ -150,7 +150,7 @@ describe.skipIf(!HAS_CORE)("Wasm module inspection", () => {
         const missing = inspectWasmModule(await assemble(missingDispatch));
         expect(missing.diagnostics.some((diagnostic) => diagnostic.code === "missing-export" && diagnostic.message.includes("dispatch"))).toBe(true);
 
-        const wrongStateAddr = emitModule(SPEC).replace("  (func $state_addr (result i32) (i32.const 0))", "  (func $state_addr (result i64) (i64.const 0))");
+        const wrongStateAddr = emitModule(SPEC).replace("  (func $state_addr (result i32) (i32.const 8))", "  (func $state_addr (result i64) (i64.const 8))");
         const wrong = inspectWasmModule(await assemble(wrongStateAddr));
         expect(wrong.diagnostics.some((diagnostic) => diagnostic.code === "export-signature" && diagnostic.message.includes("state_addr"))).toBe(true);
     });

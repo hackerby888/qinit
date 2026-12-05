@@ -75,6 +75,7 @@ const MEMBERS = `${TYPE_HELPERS}
   static void both(sint32& first, sint32& second) { first = 5; second = second + 1; }
   static void mixed(sint32& target, sint32 value) { target = value + 10; }
   static uint64 isNull(sint32* target) { return target == nullptr ? 1 : 2; }
+  static uint64 referenceIsNull(uint64& target) { return &target == nullptr ? 1 : 2; }
   static uint64 lowHalf(uint64 held) { return *(uint32*)&held; }
   static void addTwice(uint64& target, const uint64& amount) { target += amount; target += amount; }
   static void addTwiceReversed(const uint64& amount, uint64& target) { target += amount; target += amount; }
@@ -398,6 +399,14 @@ const ADDRESSES: Rows = {
     "two equal fields have two addresses": [`locals.wide = 0; locals.narrow = 0; ${result("(void*)&locals.wide == (void*)&locals.narrow ? 1 : 2")}`, 2n],
     "one field has one address": [`locals.wide = 0; ${result("(void*)&locals.wide == (void*)&locals.wide ? 1 : 2")}`, 1n],
     "the address of an array element": [`uint64 list[2] = {0, 0}; ${result("&list[1] != &list[0] ? 1 : 2")}`, 1n],
+    "the address of the first state field is true": [result("&state.mut().result ? 1 : 2"), 1n],
+    "the address of the first state field is not nullptr": [result("&state.mut().result == nullptr ? 1 : 2"), 2n],
+    "the address of the first state field, read only": [result("&state.get().result == nullptr ? 1 : 2"), 2n],
+    "the address of the first state field as a number": [`uint64 got = (uint64)&state.mut().result; ${result("got != 0 ? 1 : 2")}`, 1n],
+    "the first state field to a pointer parameter": [result("isNull((sint32*)&state.mut().result)"), 2n],
+    "the first state field to a method's pointer parameter": [`${SETTER}${result("setter.isNull((sint32*)&state.mut().result)")}`, 2n],
+    "the first state field behind a reference parameter": [result("referenceIsNull(state.mut().result)"), 2n],
+    "the second state field is not nullptr": [result("&state.mut().narrow == nullptr ? 1 : 2"), 2n],
 };
 
 // C++ hands the callee one object twice, so a write through the mutable reference shows through the const one: 1 added to itself twice is 4, and 3 with a copy.

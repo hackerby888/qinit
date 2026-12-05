@@ -78,7 +78,7 @@ export function computeLayout(
     stateSize: number,
     arenaSize: number,
     contextSize: number,
-    memBase = 0,
+    memBase: number,
     assetRecord: {
         readonly size: number;
     } = ASSET_ENUMERATION_RECORD,

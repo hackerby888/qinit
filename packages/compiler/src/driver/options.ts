@@ -46,6 +46,10 @@ export function validateCompileOptions(options: CompileOptions): ParserDiagnosti
             if ((options.sharedMemoryBaseOffsetBytes & 7) !== 0) {
                 reject("sharedMemoryBaseOffsetBytes must be 8-byte aligned");
             }
+            // the state starts at this offset, and at 0 the address of its first field would be the null pointer.
+            if (options.sharedMemoryBaseOffsetBytes === 0) {
+                reject("sharedMemoryBaseOffsetBytes must not be 0");
+            }
             if (validSize(arenaSizeBytes) && options.sharedMemoryBaseOffsetBytes + arenaSizeBytes > WASM32_SIZE) {
                 reject("sharedMemoryBaseOffsetBytes plus arenaSizeBytes exceeds wasm32 address space");
             }

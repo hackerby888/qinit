@@ -1271,6 +1271,7 @@ The module's linear memory is conceptually:
 
 ```text
 linear memory
+|- 8 unused bytes (address 0 is the null pointer, so nothing a contract can point at sits there)
 |- persistent StateData
 |- QpiContext buffer
 |- input area

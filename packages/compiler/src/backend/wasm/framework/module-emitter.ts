@@ -9,6 +9,9 @@ import { emitIntrinsics } from "./intrinsics";
 import { emitMetadata } from "./metadata";
 import { emitDispatch, emitInitialize } from "./dispatch";
 
+// linear address 0 is the null pointer of the compiled C++, so the state starts past it and the address of its first field is never null.
+const NULL_ADDRESS_BYTES = 8;
+
 // The complete module assembler
 export function emitModule(spec: ModuleSpecification): string {
     resetLhostCallSigs();
@@ -17,7 +20,7 @@ export function emitModule(spec: ModuleSpecification): string {
         spec.stateSize,
         spec.arenaSize,
         spec.contextLayout.size,
-        spec.memBase ?? (usesPrng ? 8 : 0),
+        spec.memBase ?? NULL_ADDRESS_BYTES,
         spec.assetEnumerationRecord,
         spec.memBase === undefined,
     );

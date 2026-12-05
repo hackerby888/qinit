@@ -82,6 +82,7 @@ describe.skipIf(!HAS_CORE)("compiler option validation", () => {
 
     const invalidSharedBases = [
         ["negative", -1],
+        ["zero", 0],
         ["unaligned", 3],
         ["fractional", 64.5],
         ["non-finite", Number.POSITIVE_INFINITY],
