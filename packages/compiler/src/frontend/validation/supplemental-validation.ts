@@ -81,7 +81,8 @@ function validateSupplementalExpression(expression: any, diagnostics: ValidateDi
 }
 
 function validateSupplementalFunction(fn: any, diagnostics: ValidateDiagnostic[]): void {
-    const params = fn.params ?? fn.functionParameters ?? [];
+    // a template lists its template parameters under `params`; the ones its body takes at run time are its function parameters.
+    const params = fn.kind === AstKind.FUNCTION_TEMPLATE ? (fn.functionParameters ?? []) : fn.params;
     const context: SupplementalFlowContext = {
         loopDepth: 0,
         switchDepth: 0,

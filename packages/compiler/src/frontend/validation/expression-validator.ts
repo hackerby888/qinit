@@ -210,6 +210,7 @@ export function checkAssignTarget(
 }
 
 export function isAggregateType(validator: Validator, type: TypeSpec): boolean {
+    if (validator.isDependentType(type)) return false;
     const unwrappedType = unwrapType(type);
     return (
         unwrappedType.kind === AstKind.INLINE_STRUCT ||

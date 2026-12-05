@@ -32,6 +32,11 @@ export class Validator {
     structFields = new Map<string, Map<string, TypeSpec>>();
     currentTypes = new Map<string, TypeSpec>();
     currentMemberFns = new Map<string, FnSig>();
+    // the template parameters in scope where the check stands, class template outside and function template inside.
+    templateParameters: ReadonlySet<string> = new Set();
+    isDependentType(type: TypeSpec): boolean {
+        return declarationValidator.isDependentType(this, type);
+    }
     canonTypeKey(type: TypeSpec): string {
         return declarationValidator.canonTypeKey(this, type);
     }
@@ -153,7 +158,8 @@ export class Validator {
         return expressionValidator.isAggregateType(this, type);
     }
     inferSimpleType(expression: Expression): TypeSpec | null {
-        return expressionValidator.inferSimpleType(this, expression);
+        const type = expressionValidator.inferSimpleType(this, expression);
+        return type && this.isDependentType(type) ? null : type;
     }
     isReadonlyStateExpression(expression: Expression): boolean {
         return expressionValidator.isReadonlyStateExpression(expression);

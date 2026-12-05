@@ -7,7 +7,7 @@ import type { Validator } from "./validator";
 export function checkInitializerCardinality(validator: Validator, type: TypeSpec, initializer: Expression, span: Span): void {
     const callArguments =
         initializer.kind === AstKind.INITIALIZER_LIST ? initializer.expressions : initializer.kind === AstKind.CONSTRUCT ? initializer.callArguments : null;
-    if (!callArguments) return;
+    if (!callArguments || validator.isDependentType(type)) return;
     const unwrappedType = unwrapType(type);
     if (unwrappedType.kind === AstKind.ARRAY) {
         const size = evalIntegralConst(unwrappedType.size, (name) => validator.constants.get(name) ?? null);

@@ -1,6 +1,6 @@
 import { AstKind } from "../../shared/enums";
 // Validation runs after parse and before codegen.
-import type { Declaration, StructDecl, FunctionDecl, VariableDecl, Expression, TypeSpec, Span } from "../../ast";
+import type { Declaration, StructDecl, FunctionDecl, FunctionTemplateDecl, TemplateParam, VariableDecl, Expression, TypeSpec, Span } from "../../ast";
 import { unwrapType, isConstType, evalIntegralConst, typeKey, paramSignature } from "./validation-helpers";
 import type { Validator } from "./validator";
 import type { FnSig } from "./validator-context";
@@ -36,6 +36,49 @@ export function canonTypeKey(validator: Validator, type: TypeSpec): string {
         text = next;
     }
     return text;
+}
+
+// a type the checks cannot name: one that spells a template parameter in scope, holds a value that does not fold yet, or is a member of a template instance.
+export function isDependentType(validator: Validator, type: TypeSpec): boolean {
+    const names = validator.templateParameters;
+    switch (type.kind) {
+        case AstKind.NAME:
+            // `T::Inner` is a type of the parameter's choosing as much as `T` is.
+            return names.has(type.name.split("::")[0]);
+        case AstKind.CONST:
+            return isDependentType(validator, type.valueType);
+        case AstKind.REFERENCE:
+            return isDependentType(validator, type.referentType);
+        case AstKind.TEMPLATE_INSTANCE:
+            return names.has(type.name) || type.callArguments.some((argument) => isDependentType(validator, argument));
+        case AstKind.EXPR_VALUE:
+            return names.size > 0 && evalIntegralConst(type.expression, (name) => validator.constants.get(name) ?? null) === null;
+        case AstKind.DEPENDENT_MEMBER:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// a constant named like a template parameter is hidden while the template is checked: the parameter is what the name means there.
+function inTemplate(validator: Validator, parameters: TemplateParam[], check: () => void): void {
+    if (parameters.length === 0) return check();
+    const outer = validator.templateParameters;
+    const hidden = new Map<string, bigint>();
+    for (const parameter of parameters) {
+        const value = validator.constants.get(parameter.name);
+        if (value !== undefined) hidden.set(parameter.name, value);
+        validator.constants.delete(parameter.name);
+    }
+    validator.templateParameters = new Set([...outer, ...parameters.map((parameter) => parameter.name)]);
+    check();
+    validator.templateParameters = outer;
+    for (const [name, value] of hidden) validator.constants.set(name, value);
+}
+
+// a template's body is checked as a function's is: its function parameters stand where a function's do.
+function templateAsFunction(template: FunctionTemplateDecl): FunctionDecl {
+    return { ...template, kind: AstKind.FUNCTION, params: template.functionParameters ?? [] } as unknown as FunctionDecl;
 }
 
 export function runTopLevel(validator: Validator, declarations: Declaration[]): void {
@@ -81,11 +124,17 @@ export function runTopLevel(validator: Validator, declarations: Declaration[]): 
                 validator.checkStruct(declaration);
                 break;
             case AstKind.NAMESPACE:
+            case AstKind.EXTERN_BLOCK:
                 validator.runTopLevel(declaration.body);
                 break;
             case AstKind.FUNCTION:
                 if (declaration.body) {
                     validator.checkFunctionBody(declaration, new Map());
+                }
+                break;
+            case AstKind.FUNCTION_TEMPLATE:
+                if (declaration.body) {
+                    inTemplate(validator, declaration.params, () => validator.checkFunctionBody(templateAsFunction(declaration), new Map()));
                 }
                 break;
             case AstKind.ENUM:
@@ -95,7 +144,7 @@ export function runTopLevel(validator: Validator, declarations: Declaration[]): 
                 validator.checkStaticAssert(declaration.condition, declaration.message, declaration.span);
                 break;
             case AstKind.CLASS_TEMPLATE:
-                validator.checkStruct(declaration as unknown as StructDecl);
+                inTemplate(validator, declaration.params, () => validator.checkStruct(declaration as unknown as StructDecl));
                 break;
         }
     }
@@ -139,6 +188,8 @@ export function checkStruct(validator: Validator, structDeclaration: StructDecl)
     const typeNames = new Set<string>();
     const fnBodies = new Map<string, FunctionDecl>();
     const fnSigs = new Map<string, FnSig>();
+    // every body a member brings: each overload, each template with the parameters it was declared with, each friend defined here.
+    const bodies: { fn: FunctionDecl; templateParameters: TemplateParam[] }[] = [];
     // A nested type and a member function sharing a name: C++ hides the type behind the function, and Qinit has no elaborated `struct T` form, so reject it.
     const seenFnNames = new Set<string>();
     const scopeTypeNames = new Set<string>();
@@ -243,6 +294,17 @@ export function checkStruct(validator: Validator, structDeclaration: StructDecl)
             flagHiddenTypeUses(nestedUses, member.span);
             validator.checkStruct(member);
         }
+        if (member.kind === AstKind.CLASS_TEMPLATE) {
+            inTemplate(validator, member.params, () => validator.checkStruct(member as unknown as StructDecl));
+        }
+        if (member.kind === AstKind.FRIEND && member.declaration.kind === AstKind.FUNCTION && member.declaration.body) {
+            bodies.push({ fn: member.declaration, templateParameters: [] });
+        }
+        if (member.kind === AstKind.FUNCTION_TEMPLATE && member.body) {
+            const fn = templateAsFunction(member);
+            bodies.push({ fn, templateParameters: member.params });
+            if (!fnBodies.has(member.name)) fnBodies.set(member.name, fn);
+        }
         if (member.kind === AstKind.ENUM) {
             validator.collectEnumConstants(member);
         }
@@ -265,6 +327,7 @@ export function checkStruct(validator: Validator, structDeclaration: StructDecl)
                 if (!prev) {
                     fnBodies.set(member.name, member);
                 }
+                bodies.push({ fn: member, templateParameters: [] });
                 if (!fnSigs.has(member.name) || fnSigs.get(member.name)!.declaration.body === undefined) {
                     fnSigs.set(member.name, sig);
                 }
@@ -285,8 +348,8 @@ export function checkStruct(validator: Validator, structDeclaration: StructDecl)
             fnSigs.delete(name);
         }
     }
-    for (const fn of fnBodies.values()) {
-        validator.checkFunctionBody(fn, fnSigs);
+    for (const { fn, templateParameters } of bodies) {
+        inTemplate(validator, templateParameters, () => validator.checkFunctionBody(fn, fnSigs));
     }
     validator.checkRecursion(structDeclaration, fnBodies);
 }
