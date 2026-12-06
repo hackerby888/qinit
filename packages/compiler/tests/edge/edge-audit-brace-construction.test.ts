@@ -24,6 +24,15 @@ const MEMBERS = `
   struct Grid { uint64 cells[2][2]; uint64 tail; };
   struct Pairs { Pair list[2]; uint64 tail; };
   struct HasWithC { WithC inner; uint64 tail; };
+  struct Defaults { uint64 a; uint64 b = 7; };
+  struct BracedDefault { uint64 a; uint64 b{9}; };
+  struct StructDefault { uint64 a; Pair pair = {1, 2}; };
+  struct CallDefault { uint64 a; uint64 b = sizeof(Pair) + 1; };
+  struct IdDefault { uint64 a; id owner = NULL_ID; };
+  struct ZeroDefaults { uint64 a = 0; bool flag = false; Pair pair = {}; uint64 list[2] = {0, 0}; uint64 none{}; uint64 tail; };
+  struct HasDefaults { Defaults inner; uint64 tail; };
+  struct HasDefaultList { Defaults list[2]; uint64 tail; };
+  struct DerivedDefaults : public Defaults { uint64 tail; };
   struct Maker { uint64 kept; Pair make() const { Pair pair; pair.first = kept; pair.second = 2; return pair; } };
   static Pair makePair(uint64 a, uint64 b) { Pair pair; pair.first = a; pair.second = b; return pair; }
   static uint64 fold(const Outer& outer) { return outer.inner.first + outer.inner.second * 10 + outer.tail * 100; }
@@ -42,7 +51,7 @@ ${MEMBERS}
   ${members}
   struct StateData { uint64 result; };
   struct Go_input {}; struct Go_output {};
-  struct Go_locals { uint64 wide; Pair pair; Maker maker; Array<Pair, 4> pairs; };
+  struct Go_locals { uint64 wide; Pair pair; Maker maker; Array<Pair, 4> pairs; Defaults defaults; };
   PUBLIC_PROCEDURE_WITH_LOCALS(Go) { ${body} }
   REGISTER_USER_FUNCTIONS_AND_PROCEDURES() { REGISTER_USER_PROCEDURE(Go, 1); }
 };`;
@@ -119,14 +128,23 @@ const LOCAL_ARRAYS: Rows = {
     "a local array of ids": [`id list[2] = {qpi.invocator(), SELF}; ${result("(list[0] == qpi.invocator() ? 1 : 0) + (list[1] == SELF ? 10 : 0)")}`, 11n],
 };
 
+// a default of zero is what every object starts as; a default in the locals struct is never applied in C++ either, since no constructor runs there.
+const DEFAULTS_KEPT: Rows = {
+    "defaults that are all zero": [`ZeroDefaults made; made.tail = 3; ${result("made.a + made.pair.first + made.list[1] + made.none + made.tail")}`, 3n],
+    "defaults that are all zero, from braces": [`ZeroDefaults made = {}; ${result("made.a + made.pair.first + made.list[1] + made.none + made.tail + 5")}`, 5n],
+    "a default in the locals struct": [result("locals.defaults.b + 1"), 1n],
+};
+
 const TABLES: Record<string, Rows> = {
     "what the struct field is given": ARGUMENTS,
     "the form of the construction": FORMS,
     "the type of the field": FIELD_TYPES,
     "a field that is an array": ARRAY_FIELDS,
     "a local array": LOCAL_ARRAYS,
+    "default member values that change nothing": DEFAULTS_KEPT,
 };
 
+const LOST = (member: string, type: string) => new RegExp(`member '${member}' of '${type}' has a default value, which is not applied`);
 
 // each of these gave a number of its own before, with no error.
 const REFUSED: Record<string, [body: string, message: RegExp, members?: string]> = {
@@ -135,6 +153,24 @@ const REFUSED: Record<string, [body: string, message: RegExp, members?: string]>
     "a scalar where a struct element stands": [`uint64 one = 1; Pair list[2] = {one, 2}; ${result("list[0].first")}`, /element 0 of the array cannot be initialised from this expression/],
     "braces left out around an array field": [`WithC made = {1, 2, 3, 4}; ${result("foldC(made)")}`, /too many initializers for aggregate 'WithC'/],
     "braces left out around a struct field": [`Outer made = {1, 2, 3}; ${result("fold(made)")}`, /too many initializers for aggregate 'Outer'/],
+    "a default member value, no braces": [`Defaults made; made.a = 1; ${result("made.a + made.b * 10")}`, LOST("b", "Defaults")],
+    "a default member value, one brace argument": [`Defaults made{1}; ${result("made.a + made.b * 10")}`, LOST("b", "Defaults")],
+    "a default member value, empty braces": [`Defaults made{}; ${result("made.a + made.b * 10")}`, LOST("b", "Defaults")],
+    "a default member value, every field given": [`Defaults made = {1, 2}; ${result("made.a + made.b * 10")}`, LOST("b", "Defaults")],
+    "a default member value, assigned from braces": [`locals.defaults = {1}; ${result("locals.defaults.b")}`, LOST("b", "Defaults")],
+    "a default member value, in a temporary": [result("takes(Defaults{1})"), LOST("b", "Defaults"), "static uint64 takes(const Defaults& made) { return made.b; }"],
+    "a default member value, in a returned object": [result("gives().b"), LOST("b", "Defaults"), "static Defaults gives() { return {1}; }"],
+    "a default member value, written in braces": [`BracedDefault made; ${result("made.b")}`, LOST("b", "BracedDefault")],
+    "a default member value that is a struct": [`StructDefault made; ${result("made.pair.first")}`, LOST("pair", "StructDefault")],
+    "a default member value that does not fold to zero": [`CallDefault made; ${result("made.b")}`, LOST("b", "CallDefault")],
+    "a default member value this compiler cannot fold": [`IdDefault made; ${result("made.a")}`, LOST("owner", "IdDefault")],
+    "a default member value, in a member": [`HasDefaults made; made.tail = 3; ${result("made.inner.b + made.tail * 10")}`, LOST("inner.b", "HasDefaults")],
+    "a default member value, in a member array": [`HasDefaultList made; ${result("made.list[1].b")}`, LOST("list.b", "HasDefaultList")],
+    "a default member value, in a base": [`DerivedDefaults made; made.tail = 3; ${result("made.b + made.tail * 10")}`, LOST("b", "DerivedDefaults")],
+    "a default member value, in a local array": [`Defaults list[2]; ${result("list[1].b")}`, LOST("b", "Defaults")],
+    "a default member value, in a container local": [`Array<Defaults, 4> list; ${result("list.get(1).b")}`, /member '_values.b' of 'Array<Defaults,#4>' has a default value/],
+    "a default member value, in an unnamed union member": [`Unnamed made; ${result("made.inner")}`, LOST("inner", "Unnamed"), "struct Unnamed { union { uint64 inner = 5; uint32 half; }; uint64 tail; };"],
+    "a default member value, in a union": [`Either made; ${result("made.whole")}`, LOST("whole", "Either"), "union Either { uint64 whole = 5; uint32 half; };"],
 };
 
 describe.skipIf(!HAS_CORE)("edge audit — a struct made from braces", () => {

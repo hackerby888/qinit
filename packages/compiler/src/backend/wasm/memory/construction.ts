@@ -68,7 +68,18 @@ function emitBaseConstructors(context: FunctionEmissionContext, dstAddr: string,
         emitConstruct(context, destination, base.type, []);
     }
 }
+// a default member value (`uint64 b = 7;`) is applied nowhere, so an object that would lose one is refused where it is made.
+export function refuseLostDefaults(context: FunctionEmissionContext, type: TypeSpec): void {
+    const templateBindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
+    let made = context.programAnalysis.resolveType(type, templateBindings);
+    while (made.kind === AstKind.ARRAY) made = made.element;
+    const lost = context.programAnalysis.layoutOfType(made, templateBindings)?.lostDefaults;
+    if (lost?.length) {
+        throw new Error(`member '${lost[0]}' of '${context.programAnalysis.typeKey(made)}' has a default value, which is not applied; set it in a constructor or after the object is made`);
+    }
+}
 export function emitConstruct(context: FunctionEmissionContext, dstAddr: string, type: TypeSpec, callArguments: Expression[]): boolean {
+    refuseLostDefaults(context, type);
     const resolved = context.programAnalysis.resolveType(type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
     const owner =
         resolved.kind === AstKind.NAME

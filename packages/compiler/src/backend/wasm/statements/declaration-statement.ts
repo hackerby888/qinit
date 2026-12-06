@@ -1,6 +1,7 @@
 import { AstKind, ContainerEmissionMode, WatNodeType } from "../../../shared/enums";
 import { addrIr } from "../memory/memory-operations";
 import { isUint128 } from "../memory/address-resolution";
+import { refuseLostDefaults } from "../memory/construction";
 import { scalarLocalNamedBy } from "../memory/reference-arguments";
 import { EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { FunctionEmissionContext } from "../types";
@@ -99,6 +100,7 @@ export function emitDeclarationStatement(context: FunctionEmissionContext, state
             const db = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
             const concrete = declared.kind === AstKind.NAME && db.types.has(declared.name) ? db.types.get(declared.name)! : declared;
             if (context.programAnalysis.isAggregateType(concrete)) {
+                refuseLostDefaults(context, concrete);
                 // matches collectLocals' aggregate predicate: the wasm local is i32 (slot address), so this branch must consume the declaration
                 let aggSz = context.programAnalysis.sizeOfType(concrete, db);
                 if (concrete.kind === AstKind.ARRAY && aggSz <= 0 && variableDeclaration.initializer?.kind === AstKind.INITIALIZER_LIST) {

@@ -1,6 +1,6 @@
 import { AstKind } from "../shared/enums";
 import { StructLayout, EMPTY_TEMPLATE_BINDINGS, TemplateBindings, FieldLayout } from "./types";
-import type { TypeSpec, Declaration, StructDecl, TypedefDeclNode, VariableDecl } from "../ast";
+import type { TypeSpec, Declaration, Expression, StructDecl, TypedefDeclNode, VariableDecl } from "../ast";
 import type { ProgramAnalysis } from "./program-analysis";
 import { followScopedTypedef, qualifyNamesInScope } from "./declaration-index";
 
@@ -221,6 +221,25 @@ function boundMemberArgument(argument: TypeSpec, templateBindings: TemplateBindi
     return boundMemberType(argument, templateBindings, depth + 1);
 }
 
+// a default of zero is what every object starts as, so only another value can be lost.
+function isZeroDefault(programAnalysis: ProgramAnalysis, initializer: Expression, templateBindings: TemplateBindings): boolean {
+    if (initializer.kind === AstKind.INITIALIZER_LIST) return initializer.expressions.every((item) => isZeroDefault(programAnalysis, item, templateBindings));
+    if (initializer.kind === AstKind.CONSTRUCT) return initializer.callArguments.every((item) => isZeroDefault(programAnalysis, item, templateBindings));
+    try {
+        return programAnalysis.evalConstBig(initializer, templateBindings) === 0n;
+    } catch {
+        return false;
+    }
+}
+
+// the lost defaults a member brings: its own, or those of the struct it holds, through any depth of array.
+function lostDefaultsOfMember(programAnalysis: ProgramAnalysis, member: VariableDecl, type: TypeSpec, templateBindings: TemplateBindings): string[] {
+    if (member.initializer && !isZeroDefault(programAnalysis, member.initializer, templateBindings)) return [member.name];
+    let held = type;
+    while (held.kind === AstKind.ARRAY) held = held.element;
+    return (programAnalysis.layoutOfType(held, templateBindings)?.lostDefaults ?? []).map((inner) => `${member.name}.${inner}`);
+}
+
 export function layoutOfMembers(
     programAnalysis: ProgramAnalysis,
     members: Declaration[],
@@ -242,6 +261,7 @@ export function layoutOfMembers(
     try {
         const templateBindings = withMemberTypedefs(programAnalysis.withLocalStructs(members, bIn, owner), members);
         const fields = new Map<string, FieldLayout>();
+        const lostDefaults: string[] = [];
         let offset = 0;
         let maxAlign = 1;
         if (isUnion) {
@@ -258,15 +278,17 @@ export function layoutOfMembers(
                         size: byteSize,
                         type: programAnalysis.inlineNestedStruct(boundMemberType(variableDeclaration.type, templateBindings), templateBindings),
                     });
+                    lostDefaults.push(...lostDefaultsOfMember(programAnalysis, variableDeclaration, fields.get(variableDeclaration.name)!.type, templateBindings));
                     if (byteSize > max) max = byteSize;
                     if (align > maxAlign) maxAlign = align;
                 }
             }
-            const layout = {
+            const layout: StructLayout = {
                 size: fields.size === 0 ? 1 : programAnalysis.alignUp(max, maxAlign),
                 align: maxAlign,
                 fields,
             };
+            if (lostDefaults.length) layout.lostDefaults = lostDefaults;
             if (key) programAnalysis.layoutCache.set(key, layout);
             return layout;
         }
@@ -297,6 +319,7 @@ export function layoutOfMembers(
                 for (const identity of baseContribution.layout.zeroOffsetEmptyStructs ?? []) zeroOffsetEmptyStructs.add(identity);
             }
             if (baseContribution.layout.align > maxAlign) maxAlign = baseContribution.layout.align;
+            lostDefaults.push(...(baseContribution.layout.lostDefaults ?? []));
             if (baseContribution.consts.size) {
                 if (memberVals === templateBindings.values) memberVals = new Map(templateBindings.values);
                 for (const [baseConstName, baseConstValue] of baseContribution.consts)
@@ -321,6 +344,7 @@ export function layoutOfMembers(
                     });
                 offset += sub.size;
                 if (sub.align > maxAlign) maxAlign = sub.align;
+                lostDefaults.push(...(sub.lostDefaults ?? []));
                 continue;
             }
             if (memberDeclaration.kind !== AstKind.VARIABLE) continue;
@@ -337,11 +361,13 @@ export function layoutOfMembers(
                 size: byteSize,
                 type: programAnalysis.inlineNestedStruct(boundMemberType(variableDeclaration.type, bMem), bMem),
             });
+            lostDefaults.push(...lostDefaultsOfMember(programAnalysis, variableDeclaration, fields.get(variableDeclaration.name)!.type, bMem));
             offset += byteSize;
             if (align > maxAlign) maxAlign = align;
         }
         const size = fields.size === 0 ? 1 : programAnalysis.alignUp(offset, maxAlign);
         const layout: StructLayout = { size, align: maxAlign, fields };
+        if (lostDefaults.length) layout.lostDefaults = lostDefaults;
         if (zeroOffsetEmptyStructs.size) layout.zeroOffsetEmptyStructs = zeroOffsetEmptyStructs;
         if (baseSubobjects.length) layout.baseSubobjects = baseSubobjects;
         if (key) programAnalysis.layoutCache.set(key, layout);

@@ -29,6 +29,8 @@ export interface StructLayout {
     zeroOffsetEmptyStructs?: Set<StructDecl | string>;
     /** Where each direct base's subobject starts, so its constructor can run on it. */
     baseSubobjects?: Array<{ type: TypeSpec; offset: number }>;
+    /** Members whose default value is not zero, here or inside a member or a base. Nothing applies one, so making such an object is refused. */
+    lostDefaults?: string[];
 }
 
 export interface TemplateBindings {
