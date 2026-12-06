@@ -109,14 +109,18 @@ export function emitConstruct(context: FunctionEmissionContext, dstAddr: string,
         const fieldDestination = watIr.addressWithOffset(watIr.localGet(destinationBase, WatNodeType.I32), field.offset);
         if (context.lowering.isAggregate(context, field.type, field.size)) {
             const argument = callArguments[index];
+            const fieldType = context.programAnalysis.resolveType(field.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+            if (fieldType.kind === AstKind.ARRAY && argument.kind === AstKind.INITIALIZER_LIST) {
+                context.lowering.emitArrayInitializer(context, fieldDestination, fieldType, argument);
+                continue;
+            }
             const nestedArgs =
                 argument.kind === AstKind.INITIALIZER_LIST ? argument.expressions : argument.kind === AstKind.CONSTRUCT ? argument.callArguments : null;
             if (nestedArgs && emitConstruct(context, watIr.serializeWatNode(fieldDestination), field.type, nestedArgs)) continue;
             const src = context.lowering.emitAddress(context, argument);
-            if (src)
-                context.lines.push(
-                    `    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", fieldDestination, addrIr(src), watIr.i32Constant(field.size)))}`,
-                );
+            // an argument with no address is a shape this lowering does not know, and the field must not stay zero behind its back.
+            if (!src) throw new Error(`field '${field.name}' of '${context.programAnalysis.typeKey(resolved)}' cannot be initialised from this expression`);
+            context.lines.push(`    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", fieldDestination, addrIr(src), watIr.i32Constant(field.size)))}`);
         } else {
             context.lines.push(
                 `    ${watIr.serializeWatNode(watIr.storeScalar(fieldDestination, field.size, context.lowering.lowerValueExpression(context, callArguments[index])))}`,

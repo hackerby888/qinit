@@ -17,6 +17,9 @@ export function emitArrayInitializer(
 ): void {
     const templateBindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
     const elemSize = context.programAnalysis.sizeOfType(type.element, templateBindings);
+    // `T list[] = {…}` parses with a bound of 0 and takes its length from the list, so only a written bound can be passed.
+    const bound = context.programAnalysis.evalConstNum(type.size, templateBindings);
+    if (bound > 0 && initializer.expressions.length > bound) throw new Error(`${initializer.expressions.length} initialisers for an array of ${bound}`);
     initializer.expressions.forEach((expression, index) => {
         const dst = watIr.addressWithOffset(base, index * elemSize);
         if (type.element.kind === AstKind.ARRAY && expression.kind === AstKind.INITIALIZER_LIST) {
@@ -27,6 +30,11 @@ export function emitArrayInitializer(
         ) {
             const callArguments = expression.kind === AstKind.INITIALIZER_LIST ? expression.expressions : expression.callArguments;
             context.lowering.emitConstruct(context, watIr.serializeWatNode(dst), type.element, callArguments);
+        } else if (context.programAnalysis.isAggregateType(type.element)) {
+            // an element given as a value of its type is copied whole; a scalar store would take eight of its bytes for all of them.
+            const source = context.lowering.emitAddress(context, expression);
+            if (!source) throw new Error(`element ${index} of the array cannot be initialised from this expression`);
+            context.lines.push(`    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", dst, watIr.rawWatNode(source, WatNodeType.I32), watIr.i32Constant(elemSize)))}`);
         } else {
             context.lines.push(`    ${watIr.serializeWatNode(watIr.storeScalar(dst, elemSize, context.lowering.lowerValueExpression(context, expression)))}`);
         }
