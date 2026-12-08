@@ -1,11 +1,13 @@
-import { AstKind, WatNodeType } from "../../../shared/enums";
+import { AstKind, UnsupportedFeature, WatNodeType } from "../../../shared/enums";
 import { narrowCast } from "../memory/memory-operations";
 import { unsignedScalar } from "../expressions/conversions";
 import { FunctionEmissionContext, CompiledHelperMetadata, EMPTY_TEMPLATE_BINDINGS } from "../types";
-import { MATH_INTRINSIC_NAMES, SCALAR_SIZE, isAuthoritativeSymbol, symbolBaseName } from "../abi/tables";
-import type { TypeSpec, Expression, Declaration, StructDecl, FunctionTemplateDecl } from "../../../ast";
+import { MATH_INTRINSIC_NAMES, isAuthoritativeSymbol, symbolBaseName } from "../abi/tables";
+import type { TypeSpec, Expression, Declaration, Span, StructDecl, FunctionTemplateDecl } from "../../../ast";
 import { describeShape } from "./call-shape";
 import { compileLibraryFunction } from "./library-function-compiler";
+import { CONVERSION_RANK, conversionRank } from "./overload-ranking";
+import { unsupportedError } from "../../../semantics/unsupported";
 import { aheadOfExpression, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
 // Build the args for a helper call (scalar args by value, reference/aggregate args by address).
 export function helperCallOps(
@@ -51,65 +53,74 @@ export function emitAggHelperCall(
     context.lines.push(`    ${callThenWriteBacks(context, `(call ${info.label} ${scratchAddress}${operands ? " " + operands : ""})`, WatNodeType.VOID, spills)}`);
     return scratchAddress;
 }
-// Scalar width/signedness of a declared parameter or return type, or null for aggregates/unknowns.
-export function scalarDeclInfo(
-    context: FunctionEmissionContext,
-    type: TypeSpec,
-): {
-    width: number;
-    unsigned: boolean;
-} | null {
-    const dereferencedType = context.programAnalysis.derefType(type);
-    const name =
-        dereferencedType.kind === AstKind.NAME && dereferencedType.name.includes("::")
-            ? dereferencedType.name.slice(dereferencedType.name.lastIndexOf("::") + 2)
-            : dereferencedType.kind === AstKind.NAME
-              ? dereferencedType.name
-              : "";
-    // Normalize plain C int spellings to QPI's signed scalar names.
-    const canonical = name === "int" || name === "signed" ? "signed int" : name === "unsigned" ? "unsigned int" : name;
-    const normalized: TypeSpec = dereferencedType.kind === AstKind.NAME ? { ...dereferencedType, name: canonical } : dereferencedType;
-    const byteWidth = normalized.kind === AstKind.NAME ? SCALAR_SIZE[normalized.name] : undefined;
-    if (byteWidth === undefined || byteWidth > 8) return null;
-    return { width: byteWidth, unsigned: unsignedScalar(normalized) };
+function derivesFrom(programAnalysis: FunctionEmissionContext["programAnalysis"], derived: TypeSpec, base: TypeSpec): boolean {
+    const derivedName = programAnalysis.baseTemplateName(programAnalysis.derefType(derived));
+    const baseName = programAnalysis.baseTemplateName(programAnalysis.derefType(base));
+    return !!derivedName && !!baseName && programAnalysis.methodOwnerNames(derivedName).includes(symbolBaseName(baseName));
 }
-// Rank a member-helper overload set against the call's argument types, mirroring C++ overload resolution over the scalar subset:
-export function pickHelperOverload(context: FunctionEmissionContext, set: CompiledHelperMetadata[], callArguments: Expression[]): CompiledHelperMetadata {
-    if (set.length === 1) return set[0];
-    const argInfos = callArguments.map((argument) => context.lowering.scalarTypeInfo(context, argument));
-    // Viability as C++ defines it: an overload with P parameters of which D carry defaults accepts P-D
-    // through P arguments, not P exactly.
-    const requiredCount = (cand: CompiledHelperMetadata): number => {
-        const firstDefault = cand.params.findIndex((parameter) => parameter.defaultValue !== undefined);
-        return firstDefault < 0 ? cand.params.length : firstDefault;
-    };
-    const viable = (cand: CompiledHelperMetadata): boolean => callArguments.length >= requiredCount(cand) && callArguments.length <= cand.params.length;
-    const rank = (cand: CompiledHelperMetadata): number => {
-        if (!viable(cand)) return -1;
-        // An exact arity match beats one that has to default a parameter, which separates two
-        // overloads that are both viable for this call.
-        let size = cand.params.length === callArguments.length ? 1 : 0;
-        for (let argumentIndex = 0; argumentIndex < callArguments.length; argumentIndex++) {
-            const pi = scalarDeclInfo(context, cand.params[argumentIndex].type);
-            const ai = argInfos[argumentIndex];
-            if (!pi || !ai) continue;
-            if (pi.width === ai.width && pi.unsigned === ai.unsigned) size += 2;
-            else if (pi.width === ai.width) size += 1;
+// how one overload takes a call: the conversion rank of each argument, whether every argument binds exactly, and whether every argument's type could be named.
+interface HelperFit {
+    ranks: number[];
+    exact: boolean;
+    typed: boolean;
+}
+function helperFit(context: FunctionEmissionContext, candidate: CompiledHelperMetadata, callArguments: Expression[], argumentTypes: (TypeSpec | null)[]): HelperFit | null {
+    const programAnalysis = context.programAnalysis;
+    const templateBindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
+    // an overload with P parameters of which D carry defaults takes P-D through P arguments, as C++ defines it.
+    const firstDefault = candidate.params.findIndex((parameter) => parameter.defaultValue !== undefined);
+    const required = firstDefault < 0 ? candidate.params.length : firstDefault;
+    if (callArguments.length < required || callArguments.length > candidate.params.length) return null;
+    const classKey = (type: TypeSpec) => programAnalysis.typeKey(programAnalysis.resolveType(programAnalysis.derefType(type), templateBindings));
+    const fit: HelperFit = { ranks: [], exact: true, typed: true };
+    for (let index = 0; index < callArguments.length; index++) {
+        const parameterType = candidate.params[index].type;
+        const argumentType = argumentTypes[index];
+        if (argumentType === null) {
+            // an argument with no type to name tells no overload from another.
+            fit.exact = fit.typed = false;
+            fit.ranks.push(CONVERSION_RANK.none);
+            continue;
         }
-        return size;
-    };
-    // Seed with a viable candidate where there is one, so a set in which nothing ranks cannot return an
-    // overload of the wrong arity in preference to one of the right arity.
-    let best = set.find(viable) ?? set[0];
-    let bestScore = rank(best);
-    for (const candidate of set) {
-        const size = rank(candidate);
-        if (size > bestScore) {
-            best = candidate;
-            bestScore = size;
+        let rank: number = conversionRank(programAnalysis, argumentType, parameterType);
+        if (programAnalysis.isAggregateType(argumentType)) {
+            // a class binds best to a parameter of its own class, then to one of a base; another class is reached only if a conversion is declared, which is not looked up here.
+            if (!programAnalysis.isAggregateType(parameterType)) return null;
+            if (classKey(argumentType) === classKey(parameterType)) rank = CONVERSION_RANK.exact;
+            else rank = derivesFrom(programAnalysis, argumentType, parameterType) ? CONVERSION_RANK.conversion : CONVERSION_RANK.userDefined;
         }
+        if (rank === CONVERSION_RANK.none) fit.typed = false;
+        if (rank !== CONVERSION_RANK.exact) fit.exact = false;
+        fit.ranks.push(rank);
     }
-    return best;
+    return fit;
+}
+// the overload of a set that best takes a call, mirroring C++ overload resolution over the types this compiler can name; null when none can take it.
+export function rankHelperOverloads(context: FunctionEmissionContext, set: CompiledHelperMetadata[], callArguments: Expression[]): (HelperFit & { info: CompiledHelperMetadata; tied: boolean }) | null {
+    const argumentTypes = callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument));
+    const fits = set.flatMap((info) => {
+        const fit = helperFit(context, info, callArguments, argumentTypes);
+        return fit ? [{ info, ...fit }] : [];
+    });
+    if (!fits.length) return null;
+    // C++ takes the overload that binds no argument worse than another does and at least one better; a call with no such overload is ambiguous.
+    const beats = (left: number[], right: number[]) => left.every((rank, index) => rank <= right[index]) && left.some((rank, index) => rank < right[index]);
+    const best = fits.find((candidate) => fits.every((other) => other === candidate || beats(candidate.ranks, other.ranks)));
+    return { ...(best ?? fits[0]), tied: !best };
+}
+// two overloads that take a call equally well are not told apart by declaration order: the call is refused, as naming it is all a caller can add.
+export function pickHelperOverload(context: FunctionEmissionContext, set: CompiledHelperMetadata[], callArguments: Expression[], call?: { name: string; span: Span }): CompiledHelperMetadata | null {
+    const ranked = rankHelperOverloads(context, set, callArguments);
+    if (ranked?.tied && call) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, call.span, call.name);
+    return ranked?.info ?? null;
+}
+function takesArgumentCount(definition: FunctionTemplateDecl, count: number): boolean {
+    const parameters = definition.functionParameters ?? [];
+    return count <= parameters.length && parameters.slice(count).every((parameter) => parameter.defaultValue !== undefined);
+}
+function isOwnTypeParameter(context: FunctionEmissionContext, definition: FunctionTemplateDecl, type: TypeSpec): boolean {
+    const referent = context.programAnalysis.derefType(type);
+    return referent.kind === AstKind.NAME && definition.params.some((parameter) => parameter.kind === AstKind.TYPE && parameter.name === referent.name);
 }
 // Resolve a helper / lib-fn name to its (possibly just-compiled) info, or null.
 export function lookupHelper(
@@ -124,21 +135,35 @@ export function lookupHelper(
     const base = symbolBaseName(name);
     const sourceKeys = context.programAnalysis.namespaceCandidates(name, context.sourceNamespace, context.usingNamespaces);
     const set = context.programAnalysis.helperOverloads.get(expression.callee.name);
-    let info: CompiledHelperMetadata | null | undefined = set?.length
-        ? pickHelperOverload(context, set, expression.callArguments)
-        : sourceKeys.map((key) => context.programAnalysis.helpers.get(key)).find((candidate) => candidate !== undefined);
-    if (!info) {
+    const templateArguments = (expression as Expression & { templateArguments?: TypeSpec[] }).templateArguments ?? [];
+    const templateKey = sourceKeys.find((key) => context.programAnalysis.libFnTemplates.has(key));
+    const templates = (templateKey ? context.programAnalysis.libFnTemplates.get(templateKey) : undefined) ?? [];
+    let info: CompiledHelperMetadata | null | undefined;
+    if (set?.length) {
+        // template arguments written at the call name a template, never the function beside it.
+        const ranked = templateArguments.length ? null : rankHelperOverloads(context, set, expression.callArguments);
+        if (ranked?.tied) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, expression.span, name);
+        const rivals = ranked && !ranked.exact ? templates.filter((definition) => takesArgumentCount(definition, expression.callArguments.length)) : [];
+        if (ranked && rivals.length) {
+            // a template whose parameters are all its own type parameters fits every argument exactly, which beats a function that has to convert one; any other pair is not ranked here.
+            const deducedThroughout = rivals.every((definition) => (definition.functionParameters ?? []).slice(0, expression.callArguments.length).every((parameter) => isOwnTypeParameter(context, definition, parameter.type)));
+            if (!ranked.typed || !deducedThroughout) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, expression.span, name);
+        } else info = ranked?.info;
+        if (!info && !templates.some((definition) => takesArgumentCount(definition, expression.callArguments.length))) throw new Error(`no overload of '${name}' takes these arguments`);
+    } else info = sourceKeys.map((key) => context.programAnalysis.helpers.get(key)).find((candidate) => candidate !== undefined);
+    // a member of the contract hides every function of its name outside it, so only a name with no member overloads looks further.
+    if (!info && !set?.length) {
         for (const sourceKey of sourceKeys) {
             const defs = context.programAnalysis.libFnOverloads.get(sourceKey);
             if (!defs?.length) continue;
             const compiled = defs
                 .map((definition) => compileLibraryFunction(context.programAnalysis, sourceKey, definition, `${sourceKey}@${context.programAnalysis.declarationId(definition.body!)}`))
                 .filter((candidate): candidate is CompiledHelperMetadata => candidate !== null);
-            if (compiled.length) info = pickHelperOverload(context, compiled, expression.callArguments);
+            if (compiled.length) info = pickHelperOverload(context, compiled, expression.callArguments, { name, span: expression.span });
             if (info) break;
         }
     }
-    if (!info && !MATH_INTRINSIC_NAMES.has(base)) {
+    if (!info && !set?.length && !MATH_INTRINSIC_NAMES.has(base)) {
         for (const sourceKey of sourceKeys) {
             info = compileLibraryFunction(context.programAnalysis, sourceKey);
             if (info) break;
@@ -146,18 +171,12 @@ export function lookupHelper(
     }
     if (!info) {
         // Instantiate the namespace template whose parameters best match this call.
-        const templateKey = sourceKeys.find((key) => context.programAnalysis.libFnTemplates.has(key));
-        const tdefs = templateKey ? context.programAnalysis.libFnTemplates.get(templateKey) : undefined;
-        if (tdefs?.length)
+        if (templates.length)
             info = context.lowering.compileLibraryFunctionInstance(
                 context,
-                context.lowering.selectLibraryFunctionOverload(context, tdefs, expression.callArguments),
+                context.lowering.selectLibraryFunctionOverload(context, templates, expression.callArguments),
                 expression.callArguments,
-                (
-                    expression as Expression & {
-                        templateArguments?: TypeSpec[];
-                    }
-                ).templateArguments ?? [],
+                templateArguments,
                 isAuthoritativeSymbol(templateKey!),
                 templateKey!,
             );

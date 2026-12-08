@@ -449,6 +449,7 @@ export enum UnsupportedFeature {
     DESTRUCTOR = "destructor",
     CLASS_TO_SCALAR_CONVERSION = "class_to_scalar_conversion",
     AUTO_DEDUCTION = "auto_deduction",
+    OVERLOAD_CHOICE = "overload_choice",
 }
 
 export enum QpiHeaderSignaturePart {

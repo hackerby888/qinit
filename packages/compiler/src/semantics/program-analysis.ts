@@ -71,6 +71,7 @@ export class ProgramAnalysis {
     enumNames: Set<string> = new Set(); // every named enum type, for type-name resolution checks
     templateMethods: Map<string, Map<string, FunctionTemplateDecl>> = new Map(); // Class → method → out-of-class def
     methodsByDeclaration: Map<StructDecl, Map<string, FunctionTemplateDecl>> = new Map(); // the same methods, under the class that declared them, so two classes sharing a name do not share a table
+    indistinctMethods: Set<FunctionTemplateDecl> = new Set(); // methods of one class that share a name, an arity and a first parameter type, which is all the lookup keys on
     declarationIds: Map<object, number> = new Map(); // stable per-declaration id, so an instantiation cache key names one class or one function body and not every one spelled alike
     compiledMethods: Map<string, CompiledMethod> = new Map(); // instantiation cache key → compiled method
     emittedMethodOrder: string[] = []; // emitted WAT, in emission order (appended to module)

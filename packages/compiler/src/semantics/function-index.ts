@@ -1,7 +1,8 @@
-import { AstKind } from "../shared/enums";
+import { AstKind, UnsupportedFeature } from "../shared/enums";
 import { EMPTY_TEMPLATE_BINDINGS, ResolvedSourceMethod, TemplateBindings } from "./types";
 import type { TypeSpec, FunctionDecl, FunctionTemplateDecl } from "../ast";
 import type { ProgramAnalysis } from "./program-analysis";
+import { raiseUnsupported } from "./unsupported";
 
 export function methodOwnerNames(programAnalysis: ProgramAnalysis, name: string, seen = new Set<string>()): string[] {
     const bare = name.includes("::") ? name.slice(name.lastIndexOf("::") + 2) : name;
@@ -121,6 +122,8 @@ export function resolveSourceMethodDefinition(
     if (!definition?.body) {
         return null;
     }
+
+    if (programAnalysis.indistinctMethods.has(definition)) raiseUnsupported(programAnalysis, UnsupportedFeature.OVERLOAD_CHOICE, definition.span ?? 0, `${ownerTypeName}::${methodName}`);
 
     const methodDeclaration = templateInstance?.templateDeclaration.members.find((member): member is FunctionDecl => {
         if (member.kind !== AstKind.FUNCTION || member.name !== methodName) {

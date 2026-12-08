@@ -1,7 +1,7 @@
 import { AssetSelectTypeName, AstKind, ContainerEmissionMode, WatNodeType, type WatValueType } from "../../../shared/enums";
 import { getFunctionLoweringServices } from "../functions/function-lowering-registry";
 import { emitScalarLoad, addrIr, isSignedScalarType } from "../memory/memory-operations";
-import { constQualifiedTarget, rejectMutatingCallOnReadOnly } from "../memory/address-resolution";
+import { constQualifiedTarget, isStateAccessor, rejectMutatingCallOnReadOnly } from "../memory/address-resolution";
 import { TemplateBindings, CompiledMethod, FieldLayout, FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { firstInfidelitySince } from "../../../semantics/analysis-diagnostics";
@@ -266,35 +266,47 @@ function overloadDiscriminator(
         context.lowering.resolveExpressionAddress(context, callArguments[0])?.type ??
         (integerLiteralType(callArguments[0]) ? undefined : deducedArgumentType(context, callArguments[0]));
 
+    // a method template's own type parameter takes any argument as it is.
+    const deduces = (key: string): boolean => {
+        const definition = methods.get(key)!;
+        const parameter = context.programAnalysis.derefType(definition.functionParameters![0].type);
+
+        return parameter.kind === AstKind.NAME && definition.params.some((own) => own.kind === AstKind.TYPE && own.name === parameter.name);
+    };
+
     if (argumentType) {
         const key = `${prefix}${context.programAnalysis.typeKey(context.programAnalysis.derefType(argumentType))}`;
-        return methods.has(key) ? key.slice(prefix.length) : undefined;
+
+        if (methods.has(key)) {
+            return key.slice(prefix.length);
+        }
+
+        // a class with no parameter of its own class binds to a template that deduces it, or is left to the lookup by arity.
+        if (context.programAnalysis.isAggregateType(argumentType)) {
+            const deducing = candidates.filter(deduces);
+
+            return deducing.length === 1 ? deducing[0].slice(prefix.length) : undefined;
+        }
     }
 
-    // A literal has a type of its own, so the candidates can be ranked the way C++ ranks them.
-    const literalType = integerLiteralType(callArguments[0]);
+    // no parameter has the argument's own type, so the candidates are ranked the way C++ ranks them; a literal has a type of its own for that.
+    const rankedType = argumentType ?? integerLiteralType(callArguments[0]);
 
-    if (!literalType) {
+    if (!rankedType) {
         return undefined;
     }
 
     const ranked = candidates
-        .map((key) => {
-            const parameter = methods.get(key)?.functionParameters?.[0];
-
-            return {
-                key,
-                rank: parameter ? conversionRank(context.programAnalysis, literalType, parameter.type) : CONVERSION_RANK.none,
-            };
-        })
+        .map((key) => ({ key, template: deduces(key), rank: deduces(key) ? CONVERSION_RANK.exact : conversionRank(context.programAnalysis, rankedType, methods.get(key)!.functionParameters![0].type) }))
         .filter((candidate) => candidate.rank < CONVERSION_RANK.none)
-        .sort((left, right) => left.rank - right.rank);
+        // of two that bind equally well, C++ takes the one that is not a template.
+        .sort((left, right) => left.rank - right.rank || Number(left.template) - Number(right.template));
 
     if (!ranked.length) {
         return undefined;
     }
 
-    if (ranked.length > 1 && ranked[0].rank === ranked[1].rank) {
+    if (ranked.length > 1 && ranked[0].rank === ranked[1].rank && ranked[0].template === ranked[1].template) {
         context.programAnalysis.error(`ambiguous call to ${type.name}::${method}`, callArguments[0].span);
         return undefined;
     }
@@ -321,6 +333,13 @@ const SCALAR_TYPE_BY_SHAPE: Record<string, string> = {
 export function deduceMethodArgumentType(context: FunctionEmissionContext, argument: Expression): TypeSpec | null {
     const node = context.lowering.resolveExpressionAddress(context, argument);
     if (node?.type) return context.programAnalysis.derefType(node.type);
+    // the state object of an entry has no declaration to read a type from; this is the type the qpi macros give it.
+    if (argument.kind === AstKind.IDENTIFIER && argument.name === "state" && context.hasStateParam && !context.localVars.has("state")) {
+        const slot: Expression = { kind: AstKind.INT_LITERAL, value: String(context.programAnalysis.slot), span: argument.span };
+        return { kind: AstKind.TEMPLATE_INSTANCE, name: "ContractState", callArguments: [{ kind: AstKind.NAME, name: "StateData" }, { kind: AstKind.EXPR_VALUE, expression: slot }] };
+    }
+    // `state.get()` and `state.mut()` resolve to the state's layout with no type attached; the type they hand back is the contract's StateData.
+    if (isStateAccessor(argument)) return { kind: AstKind.NAME, name: "StateData" };
     if (argument.kind === AstKind.CONSTRUCT) return context.programAnalysis.derefType(argument.type);
     if (argument.kind === AstKind.CALL && argument.callee.kind === AstKind.IDENTIFIER) {
         const type: TypeSpec = { kind: AstKind.NAME, name: argument.callee.name };

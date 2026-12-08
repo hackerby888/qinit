@@ -207,7 +207,9 @@ export function registerTopLevelDeclarations(
                     // Also under the declaration itself — see captureStructMethods for why the name-keyed table cannot tell two classes spelled alike apart.
                     if (!programAnalysis.methodsByDeclaration.has(structDeclaration)) programAnalysis.methodsByDeclaration.set(structDeclaration, new Map());
                     const owned = programAnalysis.methodsByDeclaration.get(structDeclaration)!;
-                    if (fn.params[0]) owned.set(`${akey}@${programAnalysis.typeKey(programAnalysis.derefType(fn.params[0].type))}`, def);
+                    const typedKey = fn.params[0] ? `${akey}@${programAnalysis.typeKey(programAnalysis.derefType(fn.params[0].type))}` : null;
+                    noteIndistinctMethod(programAnalysis, owned, typedKey ?? akey, def);
+                    if (typedKey) owned.set(typedKey, def);
                     if (!owned.has(akey)) owned.set(akey, def);
                     if (!owned.has(fn.name)) owned.set(fn.name, def);
                 }
@@ -389,6 +391,12 @@ export function collectConstants(programAnalysis: ProgramAnalysis, members: Decl
         if (member.kind === AstKind.VARIABLE) programAnalysis.collectConstant(member as VariableDecl);
         else if (member.kind === AstKind.ENUM) programAnalysis.collectEnum(member as any);
     }
+}
+
+// the method tables key on name, arity and first parameter type, so two bodies alike in all three (a const and a non-const twin, or overloads that part later) answer to one key.
+export function noteIndistinctMethod(programAnalysis: ProgramAnalysis, owned: Map<string, FunctionTemplateDecl>, key: string, def: FunctionTemplateDecl): void {
+    const twin = owned.get(key);
+    if (twin && twin.body !== def.body) programAnalysis.indistinctMethods.add(twin).add(def);
 }
 
 export function registerLibFnTemplate(programAnalysis: ProgramAnalysis, key: string, fn: FunctionTemplateDecl): void {

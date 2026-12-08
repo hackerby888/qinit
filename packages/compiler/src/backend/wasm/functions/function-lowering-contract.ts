@@ -7,6 +7,7 @@ export interface FunctionLoweringServices {
     callCompiled: typeof import("../calls/containers").callCompiled;
     collectFunctionLocals: typeof import("./local-collector").collectFunctionLocals;
     compileLibraryFunctionInstance: typeof import("../calls/library-function-compiler").compileLibraryFunctionInstance;
+    deduceMethodArgumentType: typeof import("../calls/containers").deduceMethodArgumentType;
     emitAddress: typeof import("../memory/address-emitter").emitAddress;
     emitAggHelperCall: typeof import("../calls/library-call").emitAggHelperCall;
     emitArrayInitializer: typeof import("./function-emitter").emitArrayInitializer;

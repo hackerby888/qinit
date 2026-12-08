@@ -12,7 +12,7 @@ import { emitU128, isU128Expr, lowerUint128Expression, sourceU128Result } from "
 import { emitQpiCall, materializeAssetAddress, materializeSelect } from "../calls/qpi";
 import { emitAggHelperCall, emitHelperCall, lookupHelper, pickHelperOverload } from "../calls/library-call";
 import { emitProposalProxyAddr, emitProposalProxyCall, emitProxySiblingCall } from "../calls/proxy";
-import { callCompiled, emitAssetIter, emitContainerCall, emitTemplateContainerCall } from "../calls/containers";
+import { callCompiled, deduceMethodArgumentType, emitAssetIter, emitContainerCall, emitTemplateContainerCall } from "../calls/containers";
 import { emitAddress } from "../memory/address-emitter";
 import { emitInlineStructMethod, inlineMethodInfo, tryInlineStructMethod } from "./inline-struct-methods";
 import { emitCallValueIr } from "../calls/value-call";
@@ -34,6 +34,7 @@ export const FUNCTION_LOWERING_SERVICES: FunctionLoweringServices = {
     callCompiled,
     collectFunctionLocals,
     compileLibraryFunctionInstance,
+    deduceMethodArgumentType,
     emitAddress,
     emitAggHelperCall,
     emitArrayInitializer,

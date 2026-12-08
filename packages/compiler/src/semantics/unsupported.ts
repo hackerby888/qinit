@@ -27,6 +27,9 @@ const FEATURE_TEXT: Record<UnsupportedFeature, FeatureText> = {
     [UnsupportedFeature.AUTO_DEDUCTION]: {
         noun: "type deduction for auto local",
     },
+    [UnsupportedFeature.OVERLOAD_CHOICE]: {
+        noun: "choice between the overloads of",
+    },
 };
 
 const CLANG_REMEDY = "the TypeScript compiler does not implement this yet; build this contract with clang";
@@ -38,6 +41,11 @@ function describe(feature: UnsupportedFeature, detail: string | undefined): stri
 /** Refuse the contract outright, with no strict-mode opt-out — for gaps that corrupt memory or the host ABI, where even a lax build must not produce wasm. */
 export function raiseUnsupported(programAnalysis: ProgramAnalysis, feature: UnsupportedFeature, at: number | Span, detail?: string): void {
     programAnalysis.error(`unsupported ${describe(feature, detail)} — ${CLANG_REMEDY}`, at);
+}
+
+/** The same refusal as an error to throw, for a site where going on with a guess would report what the guess trips over instead. */
+export function unsupportedError(feature: UnsupportedFeature, span: Span, detail?: string): Error {
+    return Object.assign(new Error(`unsupported ${describe(feature, detail)} — ${CLANG_REMEDY}`), { span });
 }
 
 /** Refuse the contract unless strict mode is off — for gaps that cannot be lowered faithfully, so allowing them through yields wrong answers. */
