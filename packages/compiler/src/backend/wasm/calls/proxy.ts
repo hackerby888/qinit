@@ -238,7 +238,7 @@ export function compileProxyMethod(
     if (!def) def = programAnalysis.templateMethods.get("QpiContextProposalFunctionCall")?.get(method); // FunctionCall base
     if (!def || !def.body) return null;
     const [proposalHandlingType, proposalDataType] = pvType.callArguments;
-    const overloadSuffix = overload ? `@${overload.span?.line ?? 0}` : "";
+    const overloadSuffix = overload ? `@${programAnalysis.declarationId(overload.body!)}` : "";
     const cacheKey = `proxy:${proxyClass}<${programAnalysis.typeKeyOf(proposalHandlingType)},${programAnalysis.typeKeyOf(proposalDataType)}>::${method}${overloadSuffix}`;
     const cached = programAnalysis.compiledMethods.get(cacheKey);
     if (cached) return cached;

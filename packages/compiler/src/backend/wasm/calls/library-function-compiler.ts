@@ -230,8 +230,8 @@ export function compileLibraryFunctionInstance(
                 : (bind.values.get(parameter.name)?.toString() ?? parameter.name),
         )
         .join(",");
-    // The overload's source line disambiguates same-name defs whose deduced args coincide.
-    const key = `${def.name}@${def.span?.line ?? 0}<${keyArgs}>`;
+    // the body's id tells same-name definitions apart when their deduced arguments coincide; a source line cannot, as two can share one.
+    const key = `${def.name}@${programAnalysis.declarationId(def.body!)}<${keyArgs}>`;
     const cached = programAnalysis.helpers.get(key);
     if (cached) return cached;
     const keepsConstAddresses = writesThroughAParameter(def.functionParameters ?? []);

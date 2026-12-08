@@ -480,7 +480,7 @@ function tryLowerFreeOperator(context: FunctionEmissionContext, operatorName: st
     if (found) {
         const info = found.owner
             ? context.lowering.compileLibraryFunctionInstance(context, friendDefinition(found.key, found.declaration), operands)
-            : compileLibraryFunction(context.programAnalysis, found.key, found.declaration, `${found.key}@${found.declaration.span?.line ?? 0}`);
+            : compileLibraryFunction(context.programAnalysis, found.key, found.declaration, `${found.key}@${context.programAnalysis.declarationId(found.declaration.body!)}`);
 
         // An operator in an expression has to produce a value; an aggregate return is an address and belongs on the address path, which asks separately.
         if (info && !info.retAgg && info.retIsValue) {
@@ -554,7 +554,7 @@ export function emitOverloadedOperatorStatement(context: FunctionEmissionContext
 
     const info = found.owner
         ? context.lowering.compileLibraryFunctionInstance(context, friendDefinition(found.key, found.declaration), [left, ...operands])
-        : compileLibraryFunction(context.programAnalysis, found.key, found.declaration, `${found.key}@${found.declaration.span?.line ?? 0}`);
+        : compileLibraryFunction(context.programAnalysis, found.key, found.declaration, `${found.key}@${context.programAnalysis.declarationId(found.declaration.body!)}`);
 
     if (!info) return false;
 

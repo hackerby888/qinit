@@ -132,9 +132,7 @@ export function lookupHelper(
             const defs = context.programAnalysis.libFnOverloads.get(sourceKey);
             if (!defs?.length) continue;
             const compiled = defs
-                .map((definition, index) =>
-                    compileLibraryFunction(context.programAnalysis, sourceKey, definition, `${sourceKey}@${definition.span?.line ?? index}`),
-                )
+                .map((definition) => compileLibraryFunction(context.programAnalysis, sourceKey, definition, `${sourceKey}@${context.programAnalysis.declarationId(definition.body!)}`))
                 .filter((candidate): candidate is CompiledHelperMetadata => candidate !== null);
             if (compiled.length) info = pickHelperOverload(context, compiled, expression.callArguments);
             if (info) break;
