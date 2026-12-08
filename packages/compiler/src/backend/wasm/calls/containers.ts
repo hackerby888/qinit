@@ -263,7 +263,7 @@ function overloadDiscriminator(
     // a literal is ranked below; any other scalar argument, a local included, has a type of its own to match on.
     const argumentType =
         syntacticArgumentType(context, callArguments[0]) ??
-        context.lowering.resolveExpressionAddress(context, callArguments[0])?.type ??
+        context.lowering.inspectExpressionAddress(context, callArguments[0])?.type ??
         (integerLiteralType(callArguments[0]) ? undefined : deducedArgumentType(context, callArguments[0]));
 
     // a method template's own type parameter takes any argument as it is.
@@ -331,7 +331,7 @@ const SCALAR_TYPE_BY_SHAPE: Record<string, string> = {
 /** The type a member template deduces `T` from for one argument. An rvalue has a type too, so a
  *  computed expression asks scalarTypeInfo rather than going unbound and making sizeof(T) 1. */
 export function deduceMethodArgumentType(context: FunctionEmissionContext, argument: Expression): TypeSpec | null {
-    const node = context.lowering.resolveExpressionAddress(context, argument);
+    const node = context.lowering.inspectExpressionAddress(context, argument);
     if (node?.type) return context.programAnalysis.derefType(node.type);
     // the state object of an entry has no declaration to read a type from; this is the type the qpi macros give it.
     if (argument.kind === AstKind.IDENTIFIER && argument.name === "state" && context.hasStateParam && !context.localVars.has("state")) {
@@ -407,7 +407,7 @@ export function callCompiled(
         if (
             methodParameter.type.kind === AstKind.POINTER &&
             context.programAnalysis.isVoidType(methodParameter.type.pointee) &&
-            !context.lowering.resolveExpressionAddress(context, callArgument)
+            !context.lowering.inspectExpressionAddress(context, callArgument)
         ) {
             return "(i32.const 0)";
         }
@@ -587,9 +587,12 @@ export function emitAssetIter(
     mode: ContainerEmissionMode,
 ): string | null {
     if (expression.callee.kind !== AstKind.MEMBER_ACCESS) return null;
+    // asked first: every method call passes here on its way to the path that lowers it, and that path must find the object not yet run.
+    const asked = context.lowering.inspectExpressionAddress(context, expression.callee.object)?.type;
+    const tn = asked?.kind === AstKind.NAME ? asked.name : null;
+    if (tn !== "AssetOwnershipIterator" && tn !== "AssetPossessionIterator") return null;
     const node = context.lowering.resolveExpressionAddress(context, expression.callee.object);
-    const tn = node?.type?.kind === AstKind.NAME ? (node.type as any).name : null;
-    if (!node || (tn !== "AssetOwnershipIterator" && tn !== "AssetPossessionIterator")) return null;
+    if (!node) return null;
     const method = expression.callee.member;
     const isPossession = tn === "AssetPossessionIterator";
     const kind = watIr.i32Constant(isPossession ? 1 : 0);

@@ -25,9 +25,9 @@ export function emitInterContract(
     const outAddr = context.lowering.emitAddress(context, expression.callArguments[3]);
     if (!inAddr || !outAddr) throw new Error(`${isInvoke ? "INVOKE" : "CALL"}_OTHER input and output must be addressable`);
     const inSize =
-        (expression.callArguments[2] ? context.lowering.resolveExpressionAddress(context, expression.callArguments[2])?.size : undefined) ?? entry.inSize;
+        (expression.callArguments[2] ? context.lowering.inspectExpressionAddress(context, expression.callArguments[2])?.size : undefined) ?? entry.inSize;
     const outSize =
-        (expression.callArguments[3] ? context.lowering.resolveExpressionAddress(context, expression.callArguments[3])?.size : undefined) ?? entry.outSize;
+        (expression.callArguments[3] ? context.lowering.inspectExpressionAddress(context, expression.callArguments[3])?.size : undefined) ?? entry.outSize;
     const dims = `(i32.const ${idx}) (i32.const ${entry.inputType}) ${inAddr} (i32.const ${inSize}) ${outAddr} (i32.const ${outSize})`;
     // Return the i32 error result; statement callers drop it.
     if (isInvoke) {

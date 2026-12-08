@@ -170,7 +170,7 @@ export function classOperandType(
         }
     }
 
-    const node = context.lowering.resolveExpressionAddress(context, expression);
+    const node = context.lowering.inspectExpressionAddress(context, expression);
     const resolved = concreteType(context, node?.type);
 
     if (resolved?.kind === AstKind.NAME && context.programAnalysis.isAggregateType(resolved)) {

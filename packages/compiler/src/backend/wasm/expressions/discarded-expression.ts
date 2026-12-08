@@ -4,7 +4,7 @@ import { isUint128 } from "../memory/address-resolution";
 import { describeShape } from "../calls/call-shape";
 import { emitOverloadedOperatorStatement } from "./operator-overload";
 import { subExpressions } from "../module/entry-context-validation";
-import { FunctionEmissionContext } from "../types";
+import { FunctionEmissionContext, ResolvedAddress } from "../types";
 import type { TypeSpec, Expression, Statement } from "../../../ast";
 import type { CallExpression } from "../calls/call-expression";
 import * as watIr from "../wat-ir";
@@ -125,8 +125,10 @@ export function emitIncrementOrDecrement(context: FunctionEmissionContext, expre
         const next = watIr.operation(operator, watIr.localGet(localSlotName(context, argument.name), WatNodeType.I64), watIr.i64Constant(1));
         return context.lowering.setLocal(context, argument.name, context.lowering.narrowLocalValue(context, argument.name, next));
     }
-    // Otherwise a member/element lvalue: load, adjust, store back.
-    const addr = context.lowering.resolveLvalue(context, argument);
+    // Otherwise a member/element lvalue: load, adjust, store back, through an address evaluated once.
+    return context.lowering.withHeldLvalue(context, argument, (addr) => stepThroughAddress(context, expression, argument, operator, addr));
+}
+function stepThroughAddress(context: FunctionEmissionContext, expression: Expression, argument: Expression, operator: string, addr: ResolvedAddress | null): string {
     if (addr?.readOnly) {
         context.programAnalysis.error(`cannot modify read-only '${describeShape(argument)}': ${addr.readOnly}`, expression.span);
         return "";

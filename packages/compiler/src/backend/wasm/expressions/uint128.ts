@@ -49,7 +49,7 @@ export function isU128Expr(context: FunctionEmissionContext, expression: Express
     }
     // Trust declared method return types before attempting address resolution.
     if (expression.kind === AstKind.CALL && expression.callee.kind === AstKind.MEMBER_ACCESS) {
-        const obj = context.lowering.resolveExpressionAddress(context, expression.callee.object);
+        const obj = context.lowering.inspectExpressionAddress(context, expression.callee.object);
         let ot: TypeSpec | null = obj?.type ?? null;
         for (let index = 0; index < 8 && ot?.kind === AstKind.NAME; index++) {
             const next = context.thisBind?.types.get(ot.name) ?? context.programAnalysis.typedefs.get(ot.name);
@@ -88,7 +88,7 @@ export function isU128Expr(context: FunctionEmissionContext, expression: Express
             return isUint128(context.programAnalysis, fn.returnType);
         }
     }
-    const resolvedAddress = context.lowering.resolveExpressionAddress(context, expression);
+    const resolvedAddress = context.lowering.inspectExpressionAddress(context, expression);
     return !!(resolvedAddress && isUint128(context.programAnalysis, resolvedAddress.type));
 }
 // Materialize uint128 expressions into fresh 16-byte slots when needed.

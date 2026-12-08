@@ -109,7 +109,7 @@ export function deduceLibraryFunctionBindings(
         }
     });
     const argType = (expression: Expression): TypeSpec | null => {
-        let type = context.lowering.resolveExpressionAddress(context, expression)?.type ?? null;
+        let type = context.lowering.inspectExpressionAddress(context, expression)?.type ?? null;
         if (!type) {
             // A computed uint128 rvalue has no lvalue address until call lowering materializes it, but template deduction still sees its class type.
             if (context.lowering.isU128Expr(context, expression)) return { kind: AstKind.NAME, name: "uint128_t" };
@@ -157,7 +157,7 @@ export function selectLibraryFunctionOverload(
 ): FunctionTemplateDecl {
     if (defs.length === 1) return defs[0];
     const argTypeOf = (expression: Expression): TypeSpec | null => {
-        let type = context.lowering.resolveExpressionAddress(context, expression)?.type ?? null;
+        let type = context.lowering.inspectExpressionAddress(context, expression)?.type ?? null;
         if (!type) return null;
         type = context.programAnalysis.derefType(type);
         if (context.thisBind) type = context.programAnalysis.derefType(context.programAnalysis.substInBindings(type, context.thisBind));

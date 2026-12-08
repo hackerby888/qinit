@@ -3,6 +3,7 @@ export interface FunctionLoweringServices {
     allocateScratchSlot: typeof import("../memory/memory-operations").allocateScratchSlot;
     allocateScratchSlotNode: typeof import("../memory/memory-operations").allocateScratchSlotNode;
     allocateTemporaryLocalName: typeof import("./function-emitter").allocateTemporaryLocalName;
+    askOnly: typeof import("../memory/address-resolution").askOnly;
     argAddr: typeof import("../memory/memory-operations").argAddr;
     callCompiled: typeof import("../calls/containers").callCompiled;
     collectFunctionLocals: typeof import("./local-collector").collectFunctionLocals;
@@ -35,6 +36,7 @@ export interface FunctionLoweringServices {
     emitU128: typeof import("../expressions/uint128").emitU128;
     emitValue: typeof import("../expressions/value-expression").emitValue;
     inlineMethodInfo: typeof import("./inline-struct-methods").inlineMethodInfo;
+    inspectExpressionAddress: typeof import("../memory/address-resolution").inspectExpressionAddress;
     isAggregate: typeof import("../memory/memory-operations").isAggregate;
     isScalarLocal: typeof import("../expressions/discarded-expression").isScalarLocal;
     isU128Expr: typeof import("../expressions/uint128").isU128Expr;
@@ -57,4 +59,5 @@ export interface FunctionLoweringServices {
     sourceU128Result: typeof import("../expressions/uint128").sourceU128Result;
     tryInlineStructMethod: typeof import("./inline-struct-methods").tryInlineStructMethod;
     usualConversion: typeof import("../expressions/conversions").usualConversion;
+    withHeldLvalue: typeof import("../memory/address-resolution").withHeldLvalue;
 }

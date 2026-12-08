@@ -189,8 +189,12 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
             context.programAnalysis.warn(`unsupported subscript value`, (expression as any).span?.line ?? 0);
             return watIr.i64Constant(0);
         }
-        case AstKind.CALL:
+        case AstKind.CALL: {
+            // a call that is the held target of `op=` or `++` was run when it was held; its value is what sits at that address.
+            const held = context.heldLvalues?.get(expression);
+            if (held && held.size <= 8) return lowerScalarLoad(held.addr, held.size, isSignedScalarType(held.type, context.programAnalysis));
             return context.lowering.emitCallValueIr(context, expression);
+        }
         case AstKind.TEMPLATE_CALL: {
             if (expression.callee.kind === AstKind.IDENTIFIER) {
                 const name = expression.callee.name;
@@ -277,20 +281,22 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
                     return valueNode;
             }
         }
-        case AstKind.PREFIX_OP: {
-            // ++x / --x as a value: apply in place (as a side-effect line), then yield the new value.
-            const emittedText = context.lowering.emitIncrementOrDecrement(context, expression);
-            if (emittedText) context.lines.push(`    ${emittedText}`);
-            return lowerValueExpression(context, expression.argument);
-        }
-        case AstKind.POSTFIX_OP: {
+        case AstKind.PREFIX_OP:
+            // ++x / --x as a value: apply in place (as a side-effect line), then yield the new value. The operand is held, so the step and the read evaluate it once.
+            return context.lowering.withHeldLvalue(context, expression.argument, () => {
+                const emittedText = context.lowering.emitIncrementOrDecrement(context, expression);
+                if (emittedText) context.lines.push(`    ${emittedText}`);
+                return lowerValueExpression(context, expression.argument);
+            });
+        case AstKind.POSTFIX_OP:
             // x++ / x-- as a value: capture the old value, then apply — the expression evaluates to the old.
-            const oldValueLocal = context.lowering.newValueTmp(context);
-            context.lines.push(`    ${watIr.serializeWatNode(watIr.localSet(oldValueLocal, lowerValueExpression(context, expression.argument)))}`);
-            const stepExpression = context.lowering.emitIncrementOrDecrement(context, expression);
-            if (stepExpression) context.lines.push(`    ${stepExpression}`);
-            return watIr.localGet(oldValueLocal, WatNodeType.I64);
-        }
+            return context.lowering.withHeldLvalue(context, expression.argument, () => {
+                const oldValueLocal = context.lowering.newValueTmp(context);
+                context.lines.push(`    ${watIr.serializeWatNode(watIr.localSet(oldValueLocal, lowerValueExpression(context, expression.argument)))}`);
+                const stepExpression = context.lowering.emitIncrementOrDecrement(context, expression);
+                if (stepExpression) context.lines.push(`    ${stepExpression}`);
+                return watIr.localGet(oldValueLocal, WatNodeType.I64);
+            });
         case AstKind.TERNARY: {
             // Use select only when both ternary arms are pure and non-trapping.
             const cv = context.lowering.usualConversion(context, expression.then, expression.else_);
@@ -375,8 +381,13 @@ export function aggOperand(
     addr: string;
     size: number;
 } | null {
-    const resolvedAddress = context.lowering.resolveExpressionAddress(context, expression);
-    if (resolvedAddress) return resolvedAddress.size > 8 ? { addr: resolvedAddress.addr, size: resolvedAddress.size } : null;
-    const emittedAddress = context.lowering.emitAddress(context, expression);
-    return emittedAddress ? { addr: emittedAddress, size: 32 } : null;
+    const operand = () => {
+        const resolvedAddress = context.lowering.resolveExpressionAddress(context, expression);
+        if (resolvedAddress) return resolvedAddress.size > 8 ? { addr: resolvedAddress.addr, size: resolvedAddress.size } : null;
+        const emittedAddress = context.lowering.emitAddress(context, expression);
+        return emittedAddress ? { addr: emittedAddress, size: 32 } : null;
+    };
+
+    // asked first, and resolved only when it is an aggregate: the value path lowers a scalar operand next, and what resolving it here emitted would run a second time.
+    return context.lowering.askOnly(context, operand) ? operand() : null;
 }

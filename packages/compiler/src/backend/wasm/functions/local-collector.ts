@@ -136,7 +136,7 @@ function sameMembers(left: StructDecl, right: StructDecl): boolean {
 
 // `auto` decays: an lvalue initializer gives its declared type without const or reference, an rvalue its un-promoted C++ type.
 function initializerType(context: FunctionEmissionContext, initializer: Expression): TypeSpec | null {
-    let addressed = context.lowering.resolveExpressionAddress(context, initializer)?.type;
+    let addressed = context.lowering.inspectExpressionAddress(context, initializer)?.type;
 
     while (addressed?.kind === AstKind.CONST || addressed?.kind === AstKind.REFERENCE) {
         addressed = addressed.kind === AstKind.CONST ? addressed.valueType : addressed.referentType;

@@ -6,7 +6,7 @@ import { emitConstruct, resolveContainerElem } from "../memory/construction";
 import { collectFunctionLocals } from "./local-collector";
 import { emitStatement } from "../statements/statement-emitter";
 import { allocateTemporaryLocalName, emitArrayInitializer, emitHelperFunction } from "./function-emitter";
-import { resolveExpressionAddress, resolveLvalue } from "../memory/address-resolution";
+import { askOnly, inspectExpressionAddress, resolveExpressionAddress, resolveLvalue, withHeldLvalue } from "../memory/address-resolution";
 import { promoteInfo, scalarTypeInfo, usualConversion } from "../expressions/conversions";
 import { emitU128, isU128Expr, lowerUint128Expression, sourceU128Result } from "../expressions/uint128";
 import { emitQpiCall, materializeAssetAddress, materializeSelect } from "../calls/qpi";
@@ -30,6 +30,7 @@ export const FUNCTION_LOWERING_SERVICES: FunctionLoweringServices = {
     allocateScratchSlot,
     allocateScratchSlotNode,
     allocateTemporaryLocalName,
+    askOnly,
     argAddr,
     callCompiled,
     collectFunctionLocals,
@@ -62,6 +63,7 @@ export const FUNCTION_LOWERING_SERVICES: FunctionLoweringServices = {
     emitU128,
     emitValue,
     inlineMethodInfo,
+    inspectExpressionAddress,
     isAggregate,
     isScalarLocal,
     isU128Expr,
@@ -84,6 +86,7 @@ export const FUNCTION_LOWERING_SERVICES: FunctionLoweringServices = {
     sourceU128Result,
     tryInlineStructMethod,
     usualConversion,
+    withHeldLvalue,
 };
 
 registerFunctionLoweringServices(FUNCTION_LOWERING_SERVICES);

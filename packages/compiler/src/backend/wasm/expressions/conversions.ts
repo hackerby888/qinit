@@ -39,7 +39,7 @@ export function unsignedScalar(type: TypeSpec | null | undefined): boolean {
 // the declared return type of `object.method(...)`, resolved through the owner's bases and template bindings.
 export function memberCallReturnType(context: FunctionEmissionContext, expression: Expression): TypeSpec | null {
     if ((expression.kind !== AstKind.CALL && expression.kind !== AstKind.TEMPLATE_CALL) || expression.callee.kind !== AstKind.MEMBER_ACCESS) return null;
-    const calleeObjectType = context.lowering.resolveExpressionAddress(context, expression.callee.object)?.type;
+    const calleeObjectType = context.lowering.inspectExpressionAddress(context, expression.callee.object)?.type;
     return methodReturnType(context.programAnalysis, calleeObjectType, expression.callee.member, expression.callArguments.length);
 }
 // the class a method call lands on, and that method's definition when the source has one.
@@ -108,12 +108,12 @@ export function isUnsignedExpr(context: FunctionEmissionContext, expression: Exp
             if (lv) return unsignedScalar(context.programAnalysis.scalarStorageType(lv));
             const constant = context.programAnalysis.typeOfConstant(expression.name);
             if (constant) return unsignedScalar(context.programAnalysis.scalarStorageType(constant));
-            const addrType = context.lowering.resolveExpressionAddress(context, expression)?.type;
+            const addrType = context.lowering.inspectExpressionAddress(context, expression)?.type;
             return addrType ? unsignedScalar(context.programAnalysis.scalarStorageType(addrType)) : false;
         }
         case AstKind.MEMBER_ACCESS:
         case AstKind.SUBSCRIPT: {
-            const type = context.lowering.resolveExpressionAddress(context, expression)?.type ?? null;
+            const type = context.lowering.inspectExpressionAddress(context, expression)?.type ?? null;
             if (type?.kind === AstKind.NAME && type.name === "DateAndTime") return true; // compares via its packed uint64 value
             return type ? unsignedScalar(context.programAnalysis.scalarStorageType(type)) : false;
         }
@@ -418,7 +418,7 @@ function contextLeafType(context: FunctionEmissionContext, expression: Expressio
               (context.params?.get(expression.name)?.type ??
               context.refLocals?.get(expression.name) ??
               context.localVars.get(expression.name)?.type ??
-              context.lowering.resolveExpressionAddress(context, expression)?.type ??
+              context.lowering.inspectExpressionAddress(context, expression)?.type ??
               context.entryTypes?.get(expression.name) ??
               context.thisBind?.valueTypes?.get(expression.name) ??
               staticMemberType(context, context.thisType, expression.name) ??
@@ -426,7 +426,7 @@ function contextLeafType(context: FunctionEmissionContext, expression: Expressio
               (context.thisBind?.types.has(expression.name) ? null : scopedConstantType(context, expression.name)) ??
               // the null pointer constant reads as the literal 0 it expands to
               (expression.name === "NULL" ? INT_TYPE : null))
-            : (context.lowering.resolveExpressionAddress(context, expression)?.type ??
+            : (context.lowering.inspectExpressionAddress(context, expression)?.type ??
               (expression.kind === AstKind.MEMBER_ACCESS
                   ? memberOfValueType(context, expression.object, expression.member)
                   : expression.kind === AstKind.UNARY_OP
@@ -443,7 +443,7 @@ function pointeeType(context: FunctionEmissionContext, operand: Expression): Typ
 }
 // a member that has no address of its own: a static constant reached through an object, or a limb read straight off a 128-bit result.
 function memberOfValueType(context: FunctionEmissionContext, object: Expression, member: string): TypeSpec | null {
-    const objectType = context.lowering.resolveExpressionAddress(context, object)?.type;
+    const objectType = context.lowering.inspectExpressionAddress(context, object)?.type;
     if (objectType) return staticMemberType(context, objectType, member);
     return context.lowering.isU128Expr(context, object) ? (context.programAnalysis.fieldOf(UINT128_TYPE, member)?.type ?? null) : null;
 }
@@ -523,7 +523,7 @@ function methodCallInfo(context: FunctionEmissionContext, ownerType: TypeSpec | 
 function contextCallInfo(context: FunctionEmissionContext, expression: Expression): ScalarInfo | null {
     if (expression.kind !== AstKind.CALL && expression.kind !== AstKind.TEMPLATE_CALL) return null;
     if (expression.callee.kind === AstKind.MEMBER_ACCESS) {
-        const objectType = context.lowering.resolveExpressionAddress(context, expression.callee.object)?.type;
+        const objectType = context.lowering.inspectExpressionAddress(context, expression.callee.object)?.type;
         return methodCallInfo(context, objectType, expression.callee.member, expression);
     }
     if (expression.callee.kind !== AstKind.IDENTIFIER) return null;

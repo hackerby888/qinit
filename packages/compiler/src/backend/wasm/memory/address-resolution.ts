@@ -114,6 +114,9 @@ const CONSTRUCTOR_CALLEE_KINDS: ReadonlySet<AstKind> = new Set([AstKind.IDENTIFI
 const POINTS_AT_CONST = "the pointer targets a const value";
 
 export function resolveExpressionAddress(context: FunctionEmissionContext, expression: Expression): ResolvedAddress | null {
+    const held = context.heldLvalues?.get(expression);
+    if (held) return held;
+
     if (expression.kind === AstKind.PAREN) return resolveExpressionAddress(context, expression.expression);
     // __ScopedScratchpad.ptr → the held scratch buffer base (the local's value). `reinterpret_cast<T*>(sp.ptr)`
     if (
@@ -432,6 +435,50 @@ export function resolveExpressionAddress(context: FunctionEmissionContext, expre
     return null;
 }
 // Resolve field types against sibling declarations in their owning struct.
+/** Runs a lowering step for its answer alone: nothing it emitted or remembered is kept, so asking about an expression never runs it. An address in the answer points at what was dropped. */
+export function askOnly<Answer>(context: FunctionEmissionContext, question: () => Answer): Answer {
+    const emitted = context.lines.length;
+    const remembered = context.materializedCalls;
+    const asked = new WeakMap<object, ResolvedAddress>();
+
+    context.materializedCalls = { get: (call) => asked.get(call) ?? remembered?.get(call), set: (call, address) => asked.set(call, address) };
+
+    try {
+        return question();
+    } finally {
+        context.lines.length = emitted;
+        context.materializedCalls = remembered;
+    }
+}
+/** What an expression's address is like, without the address: the type, size and constness a caller may ask for and still lower the expression itself. */
+export function inspectExpressionAddress(context: FunctionEmissionContext, expression: Expression): Omit<ResolvedAddress, "addr"> | null {
+    return askOnly(context, () => resolveExpressionAddress(context, expression));
+}
+/** Resolves the operand one operation both reads and writes, so it is evaluated once as C++ has it: lowering the same operand again inside `use` gives this address back. */
+export function withHeldLvalue<Result>(context: FunctionEmissionContext, operand: Expression, use: (target: ResolvedAddress | null) => Result): Result {
+    const outer = context.heldLvalues?.get(operand);
+    if (outer) return use(outer);
+
+    let target = resolveExpressionAddress(context, operand);
+    if (!target) return use(null);
+
+    // an address that calls something is computed once and kept, or reading through it and then writing through it would call twice.
+    if (target.addr.includes("(call")) {
+        const held = context.lowering.allocateTemporaryLocalName(context);
+
+        context.lines.push(`    (local.set $${held} ${target.addr})`);
+        target = { ...target, addr: `(local.get $${held})` };
+    }
+
+    const holding = (context.heldLvalues ??= new Map());
+    holding.set(operand, target);
+
+    try {
+        return use(target);
+    } finally {
+        holding.delete(operand);
+    }
+}
 export function resolveInParentStruct(context: FunctionEmissionContext, type: TypeSpec, parent: ResolvedAddress): TypeSpec {
     const declaration =
         parent.type?.kind === AstKind.INLINE_STRUCT

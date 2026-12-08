@@ -1,5 +1,6 @@
+import { AssignOp } from "../../../shared/enums";
 import { describeShape } from "../calls/call-shape";
-import type { FunctionEmissionContext } from "../types";
+import type { FunctionEmissionContext, ResolvedAddress } from "../types";
 import { tryEmitAggregateAssignment } from "./aggregate-assignment";
 import type { AssignmentExpression } from "./assignment-types";
 import { tryEmitScalarAssignment } from "./scalar-assignment";
@@ -15,7 +16,16 @@ function targetSpelling(expression: AssignmentExpression): string {
 }
 
 export function emitAssignment(context: FunctionEmissionContext, expression: AssignmentExpression): void {
-    const target = context.lowering.resolveExpressionAddress(context, expression.left);
+    // `a op= b` reads `a` and writes it, and C++ evaluates it once for both.
+    if (expression.operator !== AssignOp.ASSIGN) {
+        context.lowering.withHeldLvalue(context, expression.left, (target) => emitAssignmentTo(context, expression, target));
+        return;
+    }
+
+    emitAssignmentTo(context, expression, context.lowering.resolveExpressionAddress(context, expression.left));
+}
+
+function emitAssignmentTo(context: FunctionEmissionContext, expression: AssignmentExpression, target: ResolvedAddress | null): void {
     if (target?.readOnly) {
         context.programAnalysis.error(`cannot assign to read-only '${targetSpelling(expression)}': ${target.readOnly}`, expression.span);
         return;

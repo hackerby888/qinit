@@ -1,6 +1,6 @@
 import type { FunctionLoweringServices } from "./functions/function-lowering-contract";
 import type { ProgramAnalysis } from "../../semantics/program-analysis";
-import type { TypeSpec } from "../../ast";
+import type { Expression, TypeSpec } from "../../ast";
 import type { StructLayout, TemplateBindings } from "../../semantics/types";
 import type { QpiContextKind, WatValueType } from "../../shared/enums";
 export * from "../../semantics/types";
@@ -59,7 +59,8 @@ export interface FunctionEmissionContext {
     thisAddr?: string; // WAT for *this's address (default "(local.get $this)"); set when inlining a struct method
     inlineMethod?: boolean; // emitting a struct method inline into the caller — `return` is suppressed (the value flows via thisAddr)
     inlineReturnLabel?: string; // block used to implement return from an inlined ordinary struct method
-    materializedCalls?: WeakMap<object, ResolvedAddress>; // side-effecting aggregate calls are evaluated once per AST expression
+    heldLvalues?: Map<Expression, ResolvedAddress>; // the operand of a compound assignment or an increment while it is lowered: resolved once, reused by every read of it
+    materializedCalls?: Pick<WeakMap<object, ResolvedAddress>, "get" | "set">; // side-effecting aggregate calls are evaluated once per AST expression
     proxyClass?: string; // emitting a ProposalVoting proxy method (qpi(pv).m()): the proxy class for sibling resolution
     sourceNamespace?: string; // lexical namespace/owner for unqualified free/static helper calls
     usingNamespaces?: string[]; // using-directives visible at the current function definition
