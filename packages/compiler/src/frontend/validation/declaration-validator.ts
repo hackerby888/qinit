@@ -186,7 +186,8 @@ export function checkStruct(validator: Validator, structDeclaration: StructDecl)
         );
     const fieldNames = new Set<string>();
     const typeNames = new Set<string>();
-    const fnBodies = new Map<string, FunctionDecl>();
+    // every body under its name, in the order written: a name with more than one is an overload set.
+    const overloads = new Map<string, FunctionDecl[]>();
     const fnSigs = new Map<string, FnSig>();
     // every body a member brings: each overload, each template with the parameters it was declared with, each friend defined here.
     const bodies: { fn: FunctionDecl; templateParameters: TemplateParam[] }[] = [];
@@ -303,7 +304,7 @@ export function checkStruct(validator: Validator, structDeclaration: StructDecl)
         if (member.kind === AstKind.FUNCTION_TEMPLATE && member.body) {
             const fn = templateAsFunction(member);
             bodies.push({ fn, templateParameters: member.params });
-            if (!fnBodies.has(member.name)) fnBodies.set(member.name, fn);
+            overloads.set(member.name, [...(overloads.get(member.name) ?? []), fn]);
         }
         if (member.kind === AstKind.ENUM) {
             validator.collectEnumConstants(member);
@@ -319,14 +320,13 @@ export function checkStruct(validator: Validator, structDeclaration: StructDecl)
                 maxArgs: member.params.length,
             };
             if (member.body) {
-                // A second definition with the same parameter signature is a redefinition; overloads differ in signature.
-                const prev = fnBodies.get(member.name);
-                if (prev && paramSignature(prev) === paramSignature(member)) {
+                // a second definition with the same parameters is a redefinition, unless one is for a const object and the other is not; a template beside it is another function.
+                const earlier = overloads.get(member.name) ?? [];
+                const sameObject = (other: FunctionDecl) => !!other.isConst === !!member.isConst || !!other.isStatic || !!member.isStatic;
+                if (earlier.some((other) => structDeclaration.members.includes(other) && paramSignature(other) === paramSignature(member) && sameObject(other))) {
                     validator.error(`'${member.name}' is already defined in struct '${structDeclaration.name}' with the same signature`, member.span);
                 }
-                if (!prev) {
-                    fnBodies.set(member.name, member);
-                }
+                overloads.set(member.name, [...earlier, member]);
                 bodies.push({ fn: member, templateParameters: [] });
                 if (!fnSigs.has(member.name) || fnSigs.get(member.name)!.declaration.body === undefined) {
                     fnSigs.set(member.name, sig);
@@ -337,21 +337,13 @@ export function checkStruct(validator: Validator, structDeclaration: StructDecl)
         }
     }
     // Overloaded names can't be arity-checked or default-desugared without type-based resolution — exclude them from call checks entirely.
-    const bodyCount = new Map<string, number>();
-    for (const memberCandidate of structDeclaration.members) {
-        if (memberCandidate.kind === AstKind.FUNCTION && memberCandidate.body) {
-            bodyCount.set(memberCandidate.name, (bodyCount.get(memberCandidate.name) ?? 0) + 1);
-        }
-    }
-    for (const [name, n] of bodyCount) {
-        if (n > 1) {
-            fnSigs.delete(name);
-        }
+    for (const [name, set] of overloads) {
+        if (set.length > 1) fnSigs.delete(name);
     }
     for (const { fn, templateParameters } of bodies) {
         inTemplate(validator, templateParameters, () => validator.checkFunctionBody(fn, fnSigs));
     }
-    validator.checkRecursion(structDeclaration, fnBodies);
+    validator.checkRecursion(overloads);
 }
 
 export function collectEnumConstants(

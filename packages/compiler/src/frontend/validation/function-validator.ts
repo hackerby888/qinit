@@ -1,52 +1,62 @@
 import { AstKind, ValidationVisitState } from "../../shared/enums";
 // Validation runs after parse and before codegen.
-import type { StructDecl, FunctionDecl, Statement } from "../../ast";
+import type { Expression, FunctionDecl, Statement } from "../../ast";
 import { unwrapType, isVoidType, isConstType, typeKey } from "./validation-helpers";
 import type { Validator } from "./validator";
 import type { FnSig } from "./validator-context";
 
-export function checkRecursion(validator: Validator, _structDeclaration: StructDecl, fnBodies: Map<string, FunctionDecl>): void {
-    const edges = new Map<string, Set<string>>();
-    for (const [name, fn] of fnBodies) {
-        const callees = new Set<string>();
+// the overloads a call can mean: those that take its argument count, then those whose parameters fit the most arguments whose type is known.
+function overloadsCalled(validator: Validator, set: FunctionDecl[], callArguments: Expression[]): FunctionDecl[] {
+    const taking = set.filter((fn) => callArguments.length <= fn.params.length && fn.params.slice(callArguments.length).every((parameter) => parameter.defaultValue));
+    if (taking.length < 2) return taking;
+    const known = callArguments.map((argument) => {
+        const type = validator.inferSimpleType(argument);
+        return type ? typeKey(unwrapType(type)) : null;
+    });
+    const fit = (fn: FunctionDecl) => known.filter((key, index) => key !== null && key === typeKey(unwrapType(fn.params[index].type))).length;
+    const best = Math.max(...taking.map(fit));
+    return taking.filter((fn) => fit(fn) === best);
+}
+
+// a cycle is found among bodies, not names: an overload that hands its work to another overload of its name calls another function.
+export function checkRecursion(validator: Validator, overloads: Map<string, FunctionDecl[]>): void {
+    const edges = new Map<FunctionDecl, Set<FunctionDecl>>();
+    for (const fn of [...overloads.values()].flat()) {
+        const callees = new Set<FunctionDecl>();
+        validator.currentTypes = new Map(fn.params.map((parameter) => [parameter.name, parameter.type]));
         validator.walkStatements(fn.body!, (statement) => {
+            if (statement.kind === AstKind.DECLARATION && statement.declaration.kind === AstKind.VARIABLE) validator.currentTypes.set(statement.declaration.name, statement.declaration.type);
             validator.walkExpressions(statement, (expression) => {
-                if (expression.kind === AstKind.CALL) {
-                    if (expression.callee.kind === AstKind.IDENTIFIER && fnBodies.has(expression.callee.name)) {
-                        callees.add(expression.callee.name);
-                    }
-                    if (
-                        expression.callee.kind === AstKind.MEMBER_ACCESS &&
-                        expression.callee.object.kind === AstKind.IDENTIFIER &&
-                        expression.callee.object.name === "this" &&
-                        fnBodies.has(expression.callee.member)
-                    ) {
-                        callees.add(expression.callee.member);
-                    }
-                }
+                if (expression.kind !== AstKind.CALL) return;
+                const callee = expression.callee;
+                const viaThis = callee.kind === AstKind.MEMBER_ACCESS && callee.object.kind === AstKind.THIS;
+                const name = callee.kind === AstKind.IDENTIFIER ? callee.name : viaThis ? callee.member : null;
+                const called = name === null ? [] : overloadsCalled(validator, overloads.get(name) ?? [], expression.callArguments);
+                // which of several overloads is meant cannot be told here, so the call is taken to mean one of the others.
+                for (const target of called) if (called.length === 1 || target !== fn) callees.add(target);
             });
         });
-        edges.set(name, callees);
+        edges.set(fn, callees);
     }
-    const state = new Map<string, ValidationVisitState>();
-    const visit = (name: string, path: string[]): void => {
-        const st = state.get(name);
+    const state = new Map<FunctionDecl, ValidationVisitState>();
+    const visit = (fn: FunctionDecl, path: FunctionDecl[]): void => {
+        const st = state.get(fn);
         if (st === ValidationVisitState.DONE) {
             return;
         }
         if (st === ValidationVisitState.VISITING) {
-            const cycle = [...path.slice(path.indexOf(name)), name].join(" -> ");
-            validator.error(`recursion is not allowed in a contract: ${cycle}`, fnBodies.get(name)?.span);
+            const cycle = [...path.slice(path.indexOf(fn)), fn].map((step) => step.name).join(" -> ");
+            validator.error(`recursion is not allowed in a contract: ${cycle}`, fn.span);
             return;
         }
-        state.set(name, ValidationVisitState.VISITING);
-        for (const callee of edges.get(name) ?? []) {
-            visit(callee, [...path, name]);
+        state.set(fn, ValidationVisitState.VISITING);
+        for (const callee of edges.get(fn) ?? []) {
+            visit(callee, [...path, fn]);
         }
-        state.set(name, ValidationVisitState.DONE);
+        state.set(fn, ValidationVisitState.DONE);
     };
-    for (const name of edges.keys()) {
-        visit(name, []);
+    for (const fn of edges.keys()) {
+        visit(fn, []);
     }
 }
 

@@ -28,6 +28,8 @@ describe("semantic validation - control-flow graph", () => {
         ["rejects goto that crosses an initialized local", "uint64 f() { goto done; uint64 value = 7; done: return value; }"],
         ["rejects assignment to an rvalue", "void f(uint64 value) { 1 = value; }"],
         ["rejects incrementing a call result", "uint64 value() { return 1; } void f() { ++value(); }"],
+        ["rejects assigning to a call result", "uint64 value() { return 1; } void f() { value() = 5; }"],
+        ["rejects binding a mutable reference to a call result", "uint64 value() { return 1; } uint64 f() { uint64& held = value(); return held; }"],
         ["rejects binding a mutable reference to a temporary", "uint64 f() { uint64& value = 1; return value; }"],
         ["rejects a non-default parameter after a default parameter", "uint64 f(uint64 first = 1, uint64 second) { return first + second; }"],
         ["requires an explicit return even when a loop is syntactically infinite", "uint64 f() { while (true) {} }"],
@@ -48,6 +50,9 @@ describe("semantic validation - control-flow graph", () => {
             "void f(bool condition) { while (condition) { if (condition) continue; break; } switch (1) { case 1: break; default: break; } }",
         ],
         ["accepts a resolved forward goto", "uint64 f() { goto done; return 1; done: return 2; }"],
+        ["accepts writing through a call that returns a reference", "uint64& pass(uint64& value) { return value; } void f(uint64 held) { pass(held) = 5; ++pass(held); }"],
+        ["leaves a call to a name with one reference-returning body to the compiler", "uint64& pick(uint64& value) { return value; } uint64 pick(uint64 a, uint64 b) { return a + b; } void f() { ++pick(1, 2); }"],
+        ["leaves a method call result to the compiler", "struct Box { uint64 kept; uint64 get() { return kept; } }; void f(Box box) { ++box.get(); }"],
     ] as const;
 
     for (const [name, source] of accepted) {

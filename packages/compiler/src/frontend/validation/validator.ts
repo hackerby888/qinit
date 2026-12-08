@@ -62,8 +62,8 @@ export class Validator {
         return declarationValidator.checkStruct(this, structDeclaration);
     }
     // Qubic contracts must have statically bounded stacks: a call cycle among a struct's member functions (direct or mutual) is an error.
-    checkRecursion(structDeclaration: StructDecl, fnBodies: Map<string, FunctionDecl>): void {
-        return functionValidator.checkRecursion(this, structDeclaration, fnBodies);
+    checkRecursion(overloads: Map<string, FunctionDecl[]>): void {
+        return functionValidator.checkRecursion(this, overloads);
     }
     // Function bodies
     checkFunctionBody(fn: FunctionDecl, memberFns: Map<string, FnSig>): void {

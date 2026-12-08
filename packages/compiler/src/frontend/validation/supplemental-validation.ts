@@ -24,15 +24,19 @@ function supplementalDiagnostic(message: string, span: any): ValidateDiagnostic 
     return { severity: DiagnosticSeverity.ERROR, message, span };
 }
 
-function isModifiableLvalue(expression: any): boolean {
+function isModifiableLvalue(expression: any, valueCalls: Set<string>): boolean {
     if (!expression) return false;
     switch (expression.kind) {
         case AstKind.IDENTIFIER:
         case AstKind.MEMBER_ACCESS:
         case AstKind.SUBSCRIPT:
             return true;
+        // a call that returns a reference is one. Only a bare name whose every body here returns a value is known not to be; the rest is left to the compiler that knows.
+        case AstKind.CALL:
+        case AstKind.TEMPLATE_CALL:
+            return !(expression.callee?.kind === AstKind.IDENTIFIER && valueCalls.has(expression.callee.name));
         case AstKind.PAREN:
-            return isModifiableLvalue(expression.expression);
+            return isModifiableLvalue(expression.expression, valueCalls);
         case AstKind.UNARY_OP:
             return expression.operator === UnaryOp.DEREFERENCE;
         default:
@@ -58,14 +62,14 @@ function expressionUsesRuntimeName(expression: any, runtimeNames: Set<string>): 
     return false;
 }
 
-function validateSupplementalExpression(expression: any, diagnostics: ValidateDiagnostic[]): void {
+function validateSupplementalExpression(expression: any, diagnostics: ValidateDiagnostic[], valueCalls: Set<string>): void {
     if (!expression || typeof expression !== "object") return;
     if (expression.kind === AstKind.ASSIGN || (expression.kind === AstKind.BINARY_OP && expression.operator === BinaryOp.ASSIGN)) {
-        if (!isModifiableLvalue(expression.left)) {
+        if (!isModifiableLvalue(expression.left, valueCalls)) {
             diagnostics.push(supplementalDiagnostic("assignment target is not a modifiable lvalue", expression.left?.span ?? expression.span));
         }
     }
-    if ((expression.kind === AstKind.PREFIX_OP || expression.kind === AstKind.POSTFIX_OP) && !isModifiableLvalue(expression.argument)) {
+    if ((expression.kind === AstKind.PREFIX_OP || expression.kind === AstKind.POSTFIX_OP) && !isModifiableLvalue(expression.argument, valueCalls)) {
         diagnostics.push(
             supplementalDiagnostic(`operand of '${expression.operator}' is not a modifiable lvalue`, expression.argument?.span ?? expression.span),
         );
@@ -73,14 +77,14 @@ function validateSupplementalExpression(expression: any, diagnostics: ValidateDi
     for (const [key, value] of Object.entries(expression)) {
         if (key === "span" || key === "kind") continue;
         if (Array.isArray(value)) {
-            for (const item of value) validateSupplementalExpression(item, diagnostics);
+            for (const item of value) validateSupplementalExpression(item, diagnostics, valueCalls);
         } else if (value && typeof value === "object") {
-            validateSupplementalExpression(value, diagnostics);
+            validateSupplementalExpression(value, diagnostics, valueCalls);
         }
     }
 }
 
-function validateSupplementalFunction(fn: any, diagnostics: ValidateDiagnostic[]): void {
+function validateSupplementalFunction(fn: any, diagnostics: ValidateDiagnostic[], valueCalls: Set<string>): void {
     // a template lists its template parameters under `params`; the ones its body takes at run time are its function parameters.
     const params = fn.kind === AstKind.FUNCTION_TEMPLATE ? (fn.functionParameters ?? []) : fn.params;
     const context: SupplementalFlowContext = {
@@ -113,8 +117,8 @@ function validateSupplementalFunction(fn: any, diagnostics: ValidateDiagnostic[]
             case AstKind.DECLARATION: {
                 const declaration = statement.declaration;
                 if (declaration?.kind === AstKind.VARIABLE) {
-                    if (declaration.initializer) validateSupplementalExpression(declaration.initializer, diagnostics);
-                    if (isMutableReference(declaration.type) && declaration.initializer && !isModifiableLvalue(declaration.initializer)) {
+                    if (declaration.initializer) validateSupplementalExpression(declaration.initializer, diagnostics, valueCalls);
+                    if (isMutableReference(declaration.type) && declaration.initializer && !isModifiableLvalue(declaration.initializer, valueCalls)) {
                         diagnostics.push(
                             supplementalDiagnostic(
                                 `mutable reference '${declaration.name}' cannot bind to a temporary`,
@@ -128,10 +132,10 @@ function validateSupplementalFunction(fn: any, diagnostics: ValidateDiagnostic[]
                 return;
             }
             case AstKind.EXPRESSION:
-                validateSupplementalExpression(statement.expression, diagnostics);
+                validateSupplementalExpression(statement.expression, diagnostics, valueCalls);
                 return;
             case AstKind.IF:
-                validateSupplementalExpression(statement.condition, diagnostics);
+                validateSupplementalExpression(statement.condition, diagnostics, valueCalls);
                 walk(statement.then, {
                     ...current,
                     runtimeNames: new Set(current.runtimeNames),
@@ -152,14 +156,14 @@ function validateSupplementalFunction(fn: any, diagnostics: ValidateDiagnostic[]
                     initialized: new Set(current.initialized),
                 };
                 if (statement.initializer) walk(statement.initializer, nested);
-                validateSupplementalExpression(statement.condition, diagnostics);
-                validateSupplementalExpression(statement.update, diagnostics);
+                validateSupplementalExpression(statement.condition, diagnostics, valueCalls);
+                validateSupplementalExpression(statement.update, diagnostics, valueCalls);
                 walk(statement.body, nested);
                 return;
             }
             case AstKind.WHILE:
             case AstKind.DO_WHILE:
-                validateSupplementalExpression(statement.condition, diagnostics);
+                validateSupplementalExpression(statement.condition, diagnostics, valueCalls);
                 walk(statement.body, {
                     ...current,
                     loopDepth: current.loopDepth + 1,
@@ -168,7 +172,7 @@ function validateSupplementalFunction(fn: any, diagnostics: ValidateDiagnostic[]
                 });
                 return;
             case AstKind.SWITCH:
-                validateSupplementalExpression(statement.condition, diagnostics);
+                validateSupplementalExpression(statement.condition, diagnostics, valueCalls);
                 walk(statement.body, {
                     ...current,
                     switchDepth: current.switchDepth + 1,
@@ -182,7 +186,7 @@ function validateSupplementalFunction(fn: any, diagnostics: ValidateDiagnostic[]
                 } else if (expressionUsesRuntimeName(statement.value, current.runtimeNames)) {
                     diagnostics.push(supplementalDiagnostic("case label must be a constant expression", statement.value?.span ?? statement.span));
                 }
-                validateSupplementalExpression(statement.value, diagnostics);
+                validateSupplementalExpression(statement.value, diagnostics, valueCalls);
                 return;
             case AstKind.DEFAULT:
                 if (current.switchDepth === 0) {
@@ -212,7 +216,7 @@ function validateSupplementalFunction(fn: any, diagnostics: ValidateDiagnostic[]
                 }
                 return;
             case AstKind.RETURN:
-                validateSupplementalExpression(statement.value, diagnostics);
+                validateSupplementalExpression(statement.value, diagnostics, valueCalls);
                 return;
         }
     };
@@ -229,17 +233,31 @@ function validateSupplementalFunction(fn: any, diagnostics: ValidateDiagnostic[]
     }
 }
 
-export function validateSupplementalDeclarations(declarations: any[], diagnostics: ValidateDiagnostic[]): void {
+// whether some body of each function name in the unit returns a reference; a name with none returns a temporary from every call.
+function referenceReturns(declarations: any[], found = new Map<string, boolean>()): Map<string, boolean> {
     for (const declaration of declarations ?? []) {
         if (declaration.kind === AstKind.FUNCTION || declaration.kind === AstKind.FUNCTION_TEMPLATE) {
-            validateSupplementalFunction(declaration, diagnostics);
+            found.set(declaration.name, !!found.get(declaration.name) || declaration.returnType?.kind === AstKind.REFERENCE);
+        }
+        if (declaration.kind === AstKind.STRUCT || declaration.kind === AstKind.CLASS_TEMPLATE) referenceReturns(declaration.members, found);
+        else if (declaration.kind === AstKind.NAMESPACE || declaration.kind === AstKind.EXTERN_BLOCK) referenceReturns(declaration.body, found);
+        else if (declaration.kind === AstKind.FRIEND && declaration.declaration) referenceReturns([declaration.declaration], found);
+    }
+    return found;
+}
+
+export function validateSupplementalDeclarations(declarations: any[], diagnostics: ValidateDiagnostic[], valueCalls?: Set<string>): void {
+    valueCalls ??= new Set([...referenceReturns(declarations)].filter(([, returnsReference]) => !returnsReference).map(([name]) => name));
+    for (const declaration of declarations ?? []) {
+        if (declaration.kind === AstKind.FUNCTION || declaration.kind === AstKind.FUNCTION_TEMPLATE) {
+            validateSupplementalFunction(declaration, diagnostics, valueCalls);
         }
         if (declaration.kind === AstKind.STRUCT || declaration.kind === AstKind.CLASS_TEMPLATE) {
-            validateSupplementalDeclarations(declaration.members, diagnostics);
+            validateSupplementalDeclarations(declaration.members, diagnostics, valueCalls);
         } else if (declaration.kind === AstKind.NAMESPACE || declaration.kind === AstKind.EXTERN_BLOCK) {
-            validateSupplementalDeclarations(declaration.body, diagnostics);
+            validateSupplementalDeclarations(declaration.body, diagnostics, valueCalls);
         } else if (declaration.kind === AstKind.FRIEND && declaration.declaration) {
-            validateSupplementalDeclarations([declaration.declaration], diagnostics);
+            validateSupplementalDeclarations([declaration.declaration], diagnostics, valueCalls);
         }
     }
 }

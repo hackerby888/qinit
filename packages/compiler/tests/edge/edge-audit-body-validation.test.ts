@@ -198,12 +198,6 @@ describe.skipIf(!HAS_CORE)("edge audit — every function body is checked", () =
         });
     }
 
-    // the lowering takes the function for a call meant for the template and drops the extra argument, so the pair stays refused until it can choose.
-    test("a template beside a function of its name stays refused", async () => {
-        const members = "static uint64 probe(uint64 value) { return value; } template <typename T> static uint64 probe(T seed, uint64 value) { return value + 1; }";
-        expect(await errorsOf(contract("", members, "", result("probe((uint8)0, 1)")))).toMatch(/'probe' expects 1 argument\(s\) but got 2/);
-    });
-
     // a value the template has not been given yet cannot be compared: the lowering says what it cannot do, where a type check would name a mismatch that is not one.
     test("an array sized by a product of the template's value is not called a mismatch", async () => {
         const members = "template <uint64 HALF> static Array<uint64, HALF * 2> make(uint64 seed) { Array<uint64, 4> list; list.setAll(seed); return list; }";
