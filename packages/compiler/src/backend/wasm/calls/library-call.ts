@@ -6,7 +6,7 @@ import { MATH_INTRINSIC_NAMES, isAuthoritativeSymbol, symbolBaseName } from "../
 import type { TypeSpec, Expression, Declaration, Span, StructDecl, FunctionTemplateDecl } from "../../../ast";
 import { describeShape } from "./call-shape";
 import { compileLibraryFunction } from "./library-function-compiler";
-import { CONVERSION_RANK, conversionRank } from "./overload-ranking";
+import { rankOverloads, type OverloadFit } from "./overload-ranking";
 import { unsupportedError } from "../../../semantics/unsupported";
 import { aheadOfExpression, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
 // Build the args for a helper call (scalar args by value, reference/aggregate args by address).
@@ -53,60 +53,11 @@ export function emitAggHelperCall(
     context.lines.push(`    ${callThenWriteBacks(context, `(call ${info.label} ${scratchAddress}${operands ? " " + operands : ""})`, WatNodeType.VOID, spills)}`);
     return scratchAddress;
 }
-function derivesFrom(programAnalysis: FunctionEmissionContext["programAnalysis"], derived: TypeSpec, base: TypeSpec): boolean {
-    const derivedName = programAnalysis.baseTemplateName(programAnalysis.derefType(derived));
-    const baseName = programAnalysis.baseTemplateName(programAnalysis.derefType(base));
-    return !!derivedName && !!baseName && programAnalysis.methodOwnerNames(derivedName).includes(symbolBaseName(baseName));
-}
-// how one overload takes a call: the conversion rank of each argument, whether every argument binds exactly, and whether every argument's type could be named.
-interface HelperFit {
-    ranks: number[];
-    exact: boolean;
-    typed: boolean;
-}
-function helperFit(context: FunctionEmissionContext, candidate: CompiledHelperMetadata, callArguments: Expression[], argumentTypes: (TypeSpec | null)[]): HelperFit | null {
-    const programAnalysis = context.programAnalysis;
-    const templateBindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
-    // an overload with P parameters of which D carry defaults takes P-D through P arguments, as C++ defines it.
-    const firstDefault = candidate.params.findIndex((parameter) => parameter.defaultValue !== undefined);
-    const required = firstDefault < 0 ? candidate.params.length : firstDefault;
-    if (callArguments.length < required || callArguments.length > candidate.params.length) return null;
-    const classKey = (type: TypeSpec) => programAnalysis.typeKey(programAnalysis.resolveType(programAnalysis.derefType(type), templateBindings));
-    const fit: HelperFit = { ranks: [], exact: true, typed: true };
-    for (let index = 0; index < callArguments.length; index++) {
-        const parameterType = candidate.params[index].type;
-        const argumentType = argumentTypes[index];
-        if (argumentType === null) {
-            // an argument with no type to name tells no overload from another.
-            fit.exact = fit.typed = false;
-            fit.ranks.push(CONVERSION_RANK.none);
-            continue;
-        }
-        let rank: number = conversionRank(programAnalysis, argumentType, parameterType);
-        if (programAnalysis.isAggregateType(argumentType)) {
-            // a class binds best to a parameter of its own class, then to one of a base; another class is reached only if a conversion is declared, which is not looked up here.
-            if (!programAnalysis.isAggregateType(parameterType)) return null;
-            if (classKey(argumentType) === classKey(parameterType)) rank = CONVERSION_RANK.exact;
-            else rank = derivesFrom(programAnalysis, argumentType, parameterType) ? CONVERSION_RANK.conversion : CONVERSION_RANK.userDefined;
-        }
-        if (rank === CONVERSION_RANK.none) fit.typed = false;
-        if (rank !== CONVERSION_RANK.exact) fit.exact = false;
-        fit.ranks.push(rank);
-    }
-    return fit;
-}
 // the overload of a set that best takes a call, mirroring C++ overload resolution over the types this compiler can name; null when none can take it.
-export function rankHelperOverloads(context: FunctionEmissionContext, set: CompiledHelperMetadata[], callArguments: Expression[]): (HelperFit & { info: CompiledHelperMetadata; tied: boolean }) | null {
+export function rankHelperOverloads(context: FunctionEmissionContext, set: CompiledHelperMetadata[], callArguments: Expression[]): (OverloadFit & { info: CompiledHelperMetadata; tied: boolean }) | null {
     const argumentTypes = callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument));
-    const fits = set.flatMap((info) => {
-        const fit = helperFit(context, info, callArguments, argumentTypes);
-        return fit ? [{ info, ...fit }] : [];
-    });
-    if (!fits.length) return null;
-    // C++ takes the overload that binds no argument worse than another does and at least one better; a call with no such overload is ambiguous.
-    const beats = (left: number[], right: number[]) => left.every((rank, index) => rank <= right[index]) && left.some((rank, index) => rank < right[index]);
-    const best = fits.find((candidate) => fits.every((other) => other === candidate || beats(candidate.ranks, other.ranks)));
-    return { ...(best ?? fits[0]), tied: !best };
+    const ranked = rankOverloads(context.programAnalysis, set, argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+    return ranked && { ...ranked, info: ranked.candidate };
 }
 // two overloads that take a call equally well are not told apart by declaration order: the call is refused, as naming it is all a caller can add.
 export function pickHelperOverload(context: FunctionEmissionContext, set: CompiledHelperMetadata[], callArguments: Expression[], call?: { name: string; span: Span }): CompiledHelperMetadata | null {

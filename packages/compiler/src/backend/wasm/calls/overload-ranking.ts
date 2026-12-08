@@ -1,8 +1,10 @@
 import { AstKind } from "../../../shared/enums";
 import { SCALAR_SIZE } from "../../../shared/scalar-sizes";
 import { isSignedScalarType } from "../memory/memory-operations";
+import { symbolBaseName } from "../abi/tables";
 import type { Expression, TypeSpec } from "../../../ast";
 import type { ProgramAnalysis } from "../../../semantics/program-analysis";
+import type { TemplateBindings } from "../../../semantics/types";
 
 // Standard conversion sequences, best first, and the user-defined one that ranks below all of them.
 export const CONVERSION_RANK = {
@@ -80,4 +82,85 @@ export function conversionRank(programAnalysis: ProgramAnalysis, from: TypeSpec,
     }
 
     return CONVERSION_RANK.conversion;
+}
+
+// what the ranking needs of a candidate: each parameter's type, and whether a call may leave it out.
+export interface OverloadCandidate {
+    params: { type: TypeSpec; defaultValue?: Expression }[];
+}
+
+// how one overload takes a call: the conversion rank of each argument, whether every argument binds exactly, and whether every argument's type could be named.
+export interface OverloadFit {
+    ranks: number[];
+    exact: boolean;
+    typed: boolean;
+}
+
+function derivesFrom(programAnalysis: ProgramAnalysis, derived: TypeSpec, base: TypeSpec): boolean {
+    const derivedName = programAnalysis.baseTemplateName(programAnalysis.derefType(derived));
+    const baseName = programAnalysis.baseTemplateName(programAnalysis.derefType(base));
+
+    return !!derivedName && !!baseName && programAnalysis.methodOwnerNames(derivedName).includes(symbolBaseName(baseName));
+}
+
+/** How a candidate takes arguments of these types, or null when it cannot take the call. An argument with no type to name is null. */
+export function overloadFit(programAnalysis: ProgramAnalysis, candidate: OverloadCandidate, argumentTypes: (TypeSpec | null)[], templateBindings: TemplateBindings): OverloadFit | null {
+    // an overload with P parameters of which D carry defaults takes P-D through P arguments, as C++ defines it.
+    const firstDefault = candidate.params.findIndex((parameter) => parameter.defaultValue !== undefined);
+    const required = firstDefault < 0 ? candidate.params.length : firstDefault;
+
+    if (argumentTypes.length < required || argumentTypes.length > candidate.params.length) {
+        return null;
+    }
+
+    const classKey = (type: TypeSpec) => programAnalysis.typeKey(programAnalysis.resolveType(programAnalysis.derefType(type), templateBindings));
+    const fit: OverloadFit = { ranks: [], exact: true, typed: true };
+
+    for (const [index, argumentType] of argumentTypes.entries()) {
+        const parameterType = candidate.params[index].type;
+
+        if (argumentType === null) {
+            // an argument with no type to name tells no overload from another.
+            fit.exact = fit.typed = false;
+            fit.ranks.push(CONVERSION_RANK.none);
+            continue;
+        }
+
+        let rank: number = conversionRank(programAnalysis, argumentType, parameterType);
+
+        if (programAnalysis.isAggregateType(argumentType)) {
+            // a class binds best to a parameter of its own class, then to one of a base; another class is reached only if a conversion is declared, which is not looked up here.
+            if (!programAnalysis.isAggregateType(parameterType)) {
+                return null;
+            }
+
+            if (classKey(argumentType) === classKey(parameterType)) rank = CONVERSION_RANK.exact;
+            else rank = derivesFrom(programAnalysis, argumentType, parameterType) ? CONVERSION_RANK.conversion : CONVERSION_RANK.userDefined;
+        }
+
+        if (rank === CONVERSION_RANK.none) fit.typed = false;
+        if (rank !== CONVERSION_RANK.exact) fit.exact = false;
+        fit.ranks.push(rank);
+    }
+
+    return fit;
+}
+
+/** The candidate that best takes a call, by the rule C++ uses; `tied` when no one candidate is best, null when none can take it. */
+export function rankOverloads<Candidate extends OverloadCandidate>(programAnalysis: ProgramAnalysis, candidates: Candidate[], argumentTypes: (TypeSpec | null)[], templateBindings: TemplateBindings): (OverloadFit & { candidate: Candidate; tied: boolean }) | null {
+    const fits = candidates.flatMap((candidate) => {
+        const fit = overloadFit(programAnalysis, candidate, argumentTypes, templateBindings);
+
+        return fit ? [{ candidate, ...fit }] : [];
+    });
+
+    if (!fits.length) {
+        return null;
+    }
+
+    // C++ takes the overload that binds no argument worse than another does and at least one better; a call with no such overload is ambiguous.
+    const beats = (left: number[], right: number[]) => left.every((rank, index) => rank <= right[index]) && left.some((rank, index) => rank < right[index]);
+    const best = fits.find((candidate) => fits.every((other) => other === candidate || beats(candidate.ranks, other.ranks)));
+
+    return { ...(best ?? fits[0]), tied: !best };
 }
