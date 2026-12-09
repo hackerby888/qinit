@@ -42,6 +42,10 @@ export function classifyMethodParam(
         readOnlyRef,
     };
 }
+/** Whether a method takes this parameter as a class by value: the callee's own object, where a reference or a pointer names the caller's. */
+export function takenByValue(parameter: { isAddr: boolean; type: TypeSpec }): boolean {
+    return parameter.isAddr && parameter.type.kind !== AstKind.REFERENCE && parameter.type.kind !== AstKind.POINTER;
+}
 // Compile or reuse a source-backed container method.
 export function compileContainerMethod(
     programAnalysis: ProgramAnalysis,
@@ -210,6 +214,7 @@ export function emitTemplateMethod(
             type: fnParam.concreteType ?? programAnalysis.substInBindings(programAnalysis.derefType(fnParam.type), bind),
         });
     if (def.body) context.lowering.collectFunctionLocals(def.body, context);
+    context.lowering.bindPrivateCopies(context, cm.functionParameters.filter(takenByValue).map((fnParam) => fnParam.name), bind);
     if (def.body) context.lowering.emitStatement(context, def.body);
     const retParam = cm.retAgg ? "(param $__qinit_ret i32) " : "";
     const paramDecls = cm.functionParameters.map((fnParam) => `(param $${fnParam.name} ${fnParam.wasmType})`).join(" ");
@@ -309,6 +314,7 @@ export function callCompiled(
         ) {
             return "(i32.const 0)";
         }
+        if (takenByValue(methodParameter)) return context.lowering.initialValueAddress(context, callArgument, context.programAnalysis.sizeOfType(paramType, bind), paramType);
         return context.lowering.argAddr(context, callArgument, context.programAnalysis.sizeOfType(paramType, bind), paramType, methodParameter.readOnlyRef === true, spills);
     });
     // a returned reference to a scalar could point into a slot, which is read back and done with once the call ends; one to a struct cannot.

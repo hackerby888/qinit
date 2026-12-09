@@ -28,8 +28,7 @@ export function emitArrayInitializer(
             context.lowering.emitConstruct(context, watIr.serializeWatNode(dst), type.element, context.lowering.inPlaceArguments(context, expression, type.element)!);
         } else if (context.programAnalysis.isAggregateType(type.element)) {
             // an element takes its value as a parameter of its class would, and is copied whole; a scalar store would take eight of its bytes for all of them.
-            const source = context.lowering.argAddr(context, expression, elemSize, type.element);
-            context.lines.push(`    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", dst, watIr.rawWatNode(source, WatNodeType.I32), watIr.i32Constant(elemSize)))}`);
+            context.lowering.storeInitialValue(context, watIr.serializeWatNode(dst), expression, elemSize, type.element);
         } else {
             context.lines.push(`    ${watIr.serializeWatNode(watIr.storeScalar(dst, elemSize, context.lowering.lowerValueExpression(context, expression)))}`);
         }
@@ -42,6 +41,20 @@ export function allocateTemporaryLocalName(context: FunctionEmissionContext): st
     while (context.localVars.has(temporaryName) || context.params?.has(temporaryName));
     context.localVars.set(temporaryName, { wasmType: WatNodeType.I32 });
     return temporaryName;
+}
+/** A class taken by value is the callee's own object: each such parameter's name is bound to a private copy, so what the callee writes stays in the callee. */
+export function bindPrivateCopies(context: FunctionEmissionContext, names: readonly string[], bindings: TemplateBindings): void {
+    for (const name of names) {
+        const parameter = { name, type: context.params!.get(name)!.type };
+        const size = context.programAnalysis.sizeOfType(parameter.type, bindings);
+        if (!(size > 0)) continue;
+        let copy = `__qinit_bv_${parameter.name}`;
+        while (context.localVars.has(copy) || context.params?.has(copy)) copy += "_";
+        context.localVars.set(copy, { wasmType: WatNodeType.I32 });
+        context.lines.push(`    ${context.lowering.setLocal(context, copy, watIr.functionCall("$qpiAllocLocals", watIr.i32Constant(size)))}`);
+        context.lines.push(`    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", watIr.localGet(copy, WatNodeType.I32), watIr.localGet(parameter.name, WatNodeType.I32), watIr.i32Constant(size)))}`);
+        context.params!.get(parameter.name)!.local = copy;
+    }
 }
 export function emitFunction(
     programAnalysis: ProgramAnalysis,
@@ -151,20 +164,7 @@ export function emitHelperFunction(
             type: parameter.type,
         });
     if (fn.body) context.lowering.collectFunctionLocals(fn.body, context);
-    // By-value aggregate params: bind the name to a private copy, so callee writes stay local (C++ value semantics).
-    for (const parameterCandidate of info.params) {
-        if (!parameterCandidate.byValAgg) continue;
-        const size = programAnalysis.sizeOfType(parameterCandidate.type, bind ?? EMPTY_TEMPLATE_BINDINGS);
-        if (!(size > 0)) continue;
-        let cp = `__qinit_bv_${parameterCandidate.name}`;
-        while (context.localVars.has(cp) || context.params?.has(cp)) cp += "_";
-        context.localVars.set(cp, { wasmType: WatNodeType.I32 });
-        context.lines.push(`    ${context.lowering.setLocal(context, cp, watIr.functionCall("$qpiAllocLocals", watIr.i32Constant(size)))}`);
-        context.lines.push(
-            `    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", watIr.localGet(cp, WatNodeType.I32), watIr.localGet(parameterCandidate.name, WatNodeType.I32), watIr.i32Constant(size)))}`,
-        );
-        context.params!.get(parameterCandidate.name)!.local = cp;
-    }
+    bindPrivateCopies(context, info.params.filter((parameter) => parameter.byValAgg).map((parameter) => parameter.name), bind ?? EMPTY_TEMPLATE_BINDINGS);
     const retParam = info.retAgg ? "(param $__qinit_ret i32) " : "";
     const paramDecls = info.params.map((parameter) => `(param $${parameter.name} ${parameter.wasmType})`).join(" ");
     const result = info.retIsValue ? " (result i64)" : "";

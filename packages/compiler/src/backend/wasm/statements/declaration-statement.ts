@@ -157,10 +157,7 @@ export function emitDeclarationStatement(context: FunctionEmissionContext, state
                 }
                 if (variableDeclaration.initializer) {
                     // the initializer reaches the local as it would reach a parameter of its class: as that class, a base, or through a constructor or a conversion function.
-                    const src = context.lowering.argAddr(context, variableDeclaration.initializer, byteSize, concrete);
-                    context.lines.push(
-                        `    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", watIr.localGet(variableDeclaration.name, WatNodeType.I32), addrIr(src), watIr.i32Constant(byteSize)))}`,
-                    );
+                    context.lowering.storeInitialValue(context, watIr.serializeWatNode(watIr.localGet(variableDeclaration.name, WatNodeType.I32)), variableDeclaration.initializer, byteSize, concrete);
                     return;
                 }
                 context.lines.push(

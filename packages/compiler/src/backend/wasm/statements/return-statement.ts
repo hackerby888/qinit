@@ -22,11 +22,16 @@ export function emitReturnStatement(context: FunctionEmissionContext, statement:
             }
         } else {
             // the value reaches the caller's destination as it would reach a parameter of the return type: as that class, a base, or through a constructor or a conversion function.
-            const src = context.retType ? context.lowering.argAddr(context, statement.value, context.retAggSize!, context.retType) : context.lowering.emitAddress(context, statement.value);
-            if (!src) throw new Error("aggregate return expression is not addressable");
-            context.lines.push(
-                `    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", addrIr(context.retAddr!), addrIr(src), watIr.i32Constant(context.retAggSize!)))}`,
-            );
+            // a local returned by its name is the returned object itself, as clang builds it; any other object is copied out.
+            const named = statement.value.kind === AstKind.IDENTIFIER ? context.localVars.get(statement.value.name)?.type : undefined;
+            const elided = !!named && named.kind !== AstKind.REFERENCE && named.kind !== AstKind.POINTER;
+            if (context.retType && !elided) {
+                context.lowering.storeInitialValue(context, context.retAddr, statement.value, context.retAggSize!, context.retType);
+            } else {
+                const src = context.retType ? context.lowering.argAddr(context, statement.value, context.retAggSize!, context.retType) : context.lowering.emitAddress(context, statement.value);
+                if (!src) throw new Error("aggregate return expression is not addressable");
+                context.lines.push(`    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", addrIr(context.retAddr!), addrIr(src), watIr.i32Constant(context.retAggSize!)))}`);
+            }
         }
         context.lowering.emitScratchpadReleases(context, 0, false);
         context.lines.push(`    (return)`);

@@ -1,6 +1,6 @@
 import { AstKind, WatNodeType } from "../../../shared/enums";
 import { argumentAddress } from "./call-shape";
-import { compileContainerMethod } from "./containers";
+import { compileContainerMethod, takenByValue } from "./containers";
 import { addrIr } from "../memory/memory-operations";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression } from "../../../ast";
@@ -80,6 +80,7 @@ export function emitThisCall(
         if (!fp.isAddr) return context.lowering.emitValue(context, methodArgument);
         // a scalar local given to a mutable reference is asked first: emitAddress would answer with a member of the same name.
         const referent = fp.concreteType ?? context.programAnalysis.derefType(fp.type);
+        if (takenByValue(fp)) return context.lowering.initialValueAddress(context, methodArgument, context.programAnalysis.sizeOfType(referent, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS), referent);
         if (context.programAnalysis.isAggregateType(referent)) return context.lowering.argAddr(context, methodArgument, context.programAnalysis.sizeOfType(referent, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS), referent, fp.readOnlyRef === true, spills);
         const spilled = fp.readOnlyRef === true ? constReferenceTarget(context, methodArgument, referent, spills) : spillForMutableReference(context, methodArgument, spills);
         if (spilled) return spilled;

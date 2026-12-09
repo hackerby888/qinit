@@ -572,7 +572,101 @@ const SELF_READS: Rows = {
     "a nested list for an array field": [["struct Keep { uint64 list[3]; uint64 spare; };"], `Keep keep; keep.spare = 1; keep = {{1, 2, 3}, 4}; ${result("keep.list[2] * 10 + keep.spare")}`, 34n],
 };
 
+const BOX_AND_PAIR = "struct Box { uint64 kept; Box(uint64 a) { kept = a * 2; } Box(const Pair& p) { kept = p.first; } };";
+const BOX_DOUBLES = "struct Box { uint64 kept; Box(uint64 a) { kept = a * 2; } };";
+// its copy constructor adds one, so a value tells how many times it ran.
+const COUNTING = "struct Box { uint64 kept; Box(uint64 a) { kept = a * 2; } Box(const Box& other) { kept = other.kept + 1; } };";
+const COUNTING_SHELF = "struct Shelf { Box got; uint64 spare; Box& ref() { return got; } const Box& look() const { return got; } Box out() const { return got; } uint64 viaThis() { Box two = this->ref(); return two.kept; } };";
+const COUNTING_BASE = ["struct Base { uint64 kept; Base() { kept = 0; } Base(const Base& other) { kept = other.kept + 1; } };", "struct Wide : public Base { uint64 more; };"];
+
+// an object built from one of its own class is a copy: bytes when the class writes no copy constructor, that constructor when it does. A temporary is the object itself and is not copied.
+const COPIES: Rows = {
+    "the implicit copy beside two constructors, parentheses": [[PAIR, BOX_AND_PAIR], `Box one(5); Box two(one); ${result("two.kept")}`, 10n],
+    "the implicit copy beside two constructors, braces": [[PAIR, BOX_AND_PAIR], `Box one(5); Box two{one}; ${result("two.kept")}`, 10n],
+    "the implicit copy beside two constructors, a temporary": [[PAIR, BOX_AND_PAIR], `Box one(5); Box two = Box(one); Box three = Box{one}; ${result("two.kept * 100 + three.kept")}`, 1010n],
+    "the implicit copy beside one constructor": [[BOX_DOUBLES], `Box one(5); Box two(one); Box three{one}; ${result("two.kept * 100 + three.kept")}`, 1010n],
+    "a plain struct, parentheses and braces": [[PAIR], `${ONE_PAIR} Pair a(pair); Pair b{pair}; ${result("a.first * 1000 + a.second * 100 + b.first * 10 + b.second")}`, 5656n],
+    "a plain struct from a derived one": [[PAIR, MORE], `${ONE_MORE} Pair a(more); Pair b{more}; ${result("a.first * 1000 + a.second * 100 + b.first * 10 + b.second")}`, 5656n],
+    "a derived object, beside a constructor from a number": [["struct Base { uint64 kept; Base() { kept = 0; } Base(uint64 a) { kept = a * 2; } };", "struct Wide : public Base { uint64 more; };"], `Wide wide; wide.kept = 5; wide.more = 6; Base one(wide); Base two = wide; ${result("one.kept * 100 + two.kept")}`, 505n],
+    "a derived object, beside a constructor from a base further up": [["struct A { uint64 a; };", "struct B : public A { uint64 b; B() { a = 0; b = 0; } B(const A& x) { a = x.a; b = 77; } };", "struct C : public B { uint64 c; };"], `C c; c.a = 5; c.b = 6; c.c = 7; B one(c); B two = c; ${result("one.b * 100 + two.b")}`, 606n],
+    "a class template": [["template <typename T> struct Holder { T kept; };"], `Holder<uint64> a; a.kept = 5; Holder<uint64> b(a); Holder<uint64> c{a}; ${result("b.kept * 10 + c.kept")}`, 55n],
+    "a uint128 and an id": [[], `uint128 a(5, 6); uint128 b(a); uint128 c{a}; id who = SELF; id other(who); ${result("b.high * 100 + c.low * 10 + (other == SELF ? 7 : 3)")}`, 567n],
+    "an id every way": [["struct Keep { id who; uint64 spare; };"], `id who = id(5, 0, 0, 0); id a = who; id b(who); id c{who}; Keep keep{who, 1}; id list[2] = {who, who}; ${result("a.u64._0 * 10000 + b.u64._0 * 1000 + c.u64._0 * 100 + keep.who.u64._0 * 10 + list[1].u64._0")}`, 55555n],
+    "a nested struct braced inside a list": [[PAIR, HOLD], `${ONE_PAIR} Hold hold{Pair{pair}, 1}; ${result(firstAndSecond("hold.pair"))}`, 56n],
+    "a written copy constructor, parentheses": [[COUNTING], `Box one(5); Box two(one); ${result("two.kept")}`, 11n],
+    "a written copy constructor, declared with =": [[COUNTING], `Box one(5); Box two = one; ${result("two.kept")}`, 11n],
+    "a written copy constructor, a parenthesised object": [[COUNTING], `Box one(5); Box two = (one); ${result("two.kept")}`, 11n],
+    "a written copy constructor, a reference local": [[COUNTING], `Box one(5); Box& named = one; Box two = named; ${result("two.kept")}`, 11n],
+    "a written copy constructor, an element": [[COUNTING], `Box list[2] = {Box(5), Box(6)}; Box two = list[1]; ${result("two.kept")}`, 13n],
+    "a written copy constructor, a field": [[COUNTING, shelf("Box")], `Shelf shelf{Box(5), 1}; Box two = shelf.got; ${result("two.kept")}`, 11n],
+    "a written copy constructor, a field braced": [[COUNTING, shelf("Box")], `Box one(5); Shelf shelf{one, 1}; ${result("shelf.got.kept")}`, 11n],
+    "a written copy constructor, a braced copy inside a list": [[COUNTING, shelf("Box")], `Box one(5); Shelf shelf{Box{one}, 1}; ${result("shelf.got.kept")}`, 11n],
+    "a written copy constructor, an array of two": [[COUNTING], `Box one(5); Box list[2] = {one, one}; ${result("list[0].kept * 100 + list[1].kept")}`, 1111n],
+    "a written copy constructor, a reference parameter returned": [[COUNTING, "static Box back(const Box& b) { return b; }"], `Box one(5); Box two = back(one); ${result("two.kept")}`, 11n],
+    "a written copy constructor, a reference parameter returned by a method": [[COUNTING, "struct Kit { uint64 kept; Box back(const Box& b) const { return b; } };"], `Kit kit; Box one(5); Box two = kit.back(one); ${result("two.kept")}`, 11n],
+    "a written copy constructor, a field returned": [[COUNTING, COUNTING_SHELF], `Shelf shelf{Box(5), 1}; Box two = shelf.out(); ${result("two.kept")}`, 11n],
+    "a written copy constructor, *this returned": [["struct Box { uint64 kept; Box(uint64 a) { kept = a * 2; } Box(const Box& other) { kept = other.kept + 1; } Box self() const { return *this; } };"], `Box one(5); Box two = one.self(); ${result("two.kept")}`, 11n],
+    "a written copy constructor, a reference result": [[COUNTING, COUNTING_SHELF], `Shelf shelf{Box(5), 1}; Box two = shelf.ref(); Box three = shelf.look(); ${result("two.kept * 100 + three.kept")}`, 1111n],
+    "a written copy constructor, a sibling's reference result": [[COUNTING, COUNTING_SHELF], `Shelf shelf{Box(5), 1}; ${result("shelf.viaThis()")}`, 11n],
+    "a written copy constructor, a choice between two objects": [[COUNTING], `Box one(5); Box other(6); bit flag = true; Box two = flag ? one : other; ${result("two.kept")}`, 11n],
+    "a written copy constructor of a class template": [["template <typename T> struct Holder { T kept; Holder() { kept = 0; } Holder(const Holder& other) { kept = other.kept + 1; } };"], `Holder<uint64> a; a.kept = 5; Holder<uint64> b(a); Holder<uint64> c = a; ${result("b.kept * 100 + c.kept")}`, 606n],
+    "a written copy constructor that takes a plain reference": [["struct Box { uint64 kept; Box(uint64 a) { kept = a * 2; } Box(Box& other) { kept = other.kept + 1; } };"], `Box one(5); Box two(one); Box three = one; ${result("two.kept * 100 + three.kept")}`, 1111n],
+    "a written copy constructor of a base, given a derived object": [COUNTING_BASE, `Wide wide; wide.kept = 5; wide.more = 6; Base one = wide; Base two(wide); ${result("one.kept * 100 + two.kept")}`, 606n],
+    "no copy: a temporary is the object itself": [[COUNTING], `Box two = Box(5); Box three = Box{5}; ${result("two.kept * 100 + three.kept")}`, 1010n],
+    "a written copy constructor, a reference local returned": [[COUNTING, "static Box viaRef(Box& b) { Box& named = b; return named; }"], `Box one(5); Box two = viaRef(one); ${result("two.kept")}`, 11n],
+    "no copy: a local that hides a parameter of its name": [[COUNTING, "static Box hides(const Box& b) { { Box b(7); return b; } }"], `Box one(5); Box two = hides(one); ${result("two.kept")}`, 14n],
+    "no copy: a helper's local result": [[COUNTING, "static Box make(uint64 a) { Box built(a); return built; }"], `Box two = make(5); ${result("two.kept")}`, 10n],
+    "no copy: a helper's temporary result": [[COUNTING, "static Box make(uint64 a) { return Box(a); }"], `Box two = make(5); ${result("two.kept")}`, 10n],
+    "no copy: a method's local result": [[COUNTING, "struct Kit { uint64 kept; Box make(uint64 a) const { Box built(a); return built; } };"], `Kit kit; Box two = kit.make(5); ${result("two.kept")}`, 10n],
+    "no copy: a choice between two temporaries": [[COUNTING], `bit flag = true; Box two = flag ? Box(5) : Box(6); ${result("two.kept")}`, 10n],
+    "no copy: an assignment": [[COUNTING], `Box one(5); Box two(1); two = one; ${result("two.kept")}`, 10n],
+};
+
+const takes = (take: string) => `struct Kit { uint64 kept; ${take} };`;
+const BUMPED = (call: string) => `${ONE_PAIR} Kit kit; kit.kept = 1; ${result(`${call} * 100 + pair.first`)}`;
+const GIVEN_TWICE = (call: (argument: string) => string) => `Box one(5); Kit kit; kit.kept = 0; ${result(`${call("one")} * 100 + ${call("Box(7)")}`)}`;
+
+// a class taken by value is the callee's own object: what the callee writes stays there, and an object given for it is copied as its class copies.
+const BY_VALUE: Rows = {
+    "a helper writes its parameter": [[PAIR, "static uint64 bump(Pair p) { p.first = 9; return p.first; }"], `${ONE_PAIR} ${result("bump(pair) * 100 + pair.first")}`, 905n],
+    "a template helper writes its parameter": [[PAIR, "template <typename T> static uint64 bump(T p) { p.first = 9; return p.first; }"], `${ONE_PAIR} ${result("bump(pair) * 100 + pair.first")}`, 905n],
+    "a const method writes its parameter": [[PAIR, takes("uint64 bump(Pair p) const { p.first = 9; return p.first; }")], BUMPED("kit.bump(pair)"), 905n],
+    "a method writes its parameter": [[PAIR, takes("uint64 bump(Pair p) { p.first = 9; kept = 1; return p.first; }")], BUMPED("kit.bump(pair)"), 905n],
+    "a static method writes its parameter": [[PAIR, takes("static uint64 bump(Pair p) { p.first = 9; return p.first; }")], BUMPED("Kit::bump(pair)"), 905n],
+    "a method that returns a reference writes its parameter": [[PAIR, takes("uint64& bump(Pair p) { p.first = 9; kept = p.first; return kept; }")], BUMPED("kit.bump(pair)"), 905n],
+    "a method of a struct inside a struct writes its parameter": [[PAIR, "struct Outer { struct Inner { uint64 kept; Inner& take(Pair p) { p.first = 9; kept = p.first; return *this; } }; Inner inner; };"], `${ONE_PAIR} Outer outer; outer.inner.kept = 1; ${result("outer.inner.take(pair).kept * 100 + pair.first")}`, 905n],
+    "a class template's method writes its parameter": [[PAIR, "template <typename T> struct Holder { T kept; uint64 bump(Pair p) const { p.first = 9; return p.first; } };"], `${ONE_PAIR} Holder<uint64> h; ${result("h.bump(pair) * 100 + pair.first")}`, 905n],
+    "a sibling writes its parameter": [[PAIR, takes("uint64 inner(Pair p) const { p.first = 9; return p.first; } uint64 outer(const Pair& q) const { return inner(q) + q.first; }")], BUMPED("kit.outer(pair)"), 1405n],
+    "an operator writes its operand": [["struct Sum { uint64 kept; Sum operator+(Sum other) const { other.kept = other.kept + kept; return other; } };"], `Sum a; a.kept = 5; Sum b; b.kept = 6; Sum c = a + b; ${result("c.kept * 100 + b.kept")}`, 1106n],
+    "a free operator writes its operand": [[], `OverEdgeSum a; a.kept = 5; OverEdgeSum b; b.kept = 6; ${result("(a + b) * 100 + a.kept")}`, 1105n, ["struct OverEdgeSum { uint64 kept; };", "static uint64 operator+(OverEdgeSum a, OverEdgeSum b) { a.kept = a.kept + b.kept; return a.kept; }"]],
+    "a method that returns its object writes its parameter": [[PAIR, takes("Kit& take(Pair p) { p.first = 9; kept = p.first; return *this; }")], `${ONE_PAIR} Kit kit; kit.kept = 1; ${result("kit.take(pair).kept * 100 + pair.first")}`, 905n],
+    "a constructor writes its parameter": [[PAIR, "struct Two { uint64 kept; Two(Pair p) { p.first = 9; kept = p.first; } };"], `${ONE_PAIR} Two two(pair); ${result("two.kept * 100 + pair.first")}`, 905n],
+    "a method writes its id parameter": [[takes("uint64 bump(id w) const { w.u64._0 = 9; return w.u64._0; }")], `id who = id(5, 0, 0, 0); Kit kit; ${result("kit.bump(who) * 100 + who.u64._0")}`, 905n],
+    "a method writes its uint128 parameter": [[takes("uint64 bump(uint128 v) const { v = v + uint128(0, 3); return v.low; }")], `uint128 a(5, 6); Kit kit; ${result("kit.bump(a) * 100 + a.low")}`, 906n],
+    "a method writes the object its parameter came from": [[PAIR, "struct Kit { Pair held; uint64 swap(Pair p) { held.first = 9; return p.first; } };"], `Kit kit; kit.held.first = 5; kit.held.second = 6; ${result("kit.swap(kit.held) * 100 + kit.held.first")}`, 509n],
+    "a method writes its defaulted parameter": [[PAIR, takes("uint64 bump(Pair p = Pair{5, 6}) const { p.first = 9; return p.first * 10 + p.second; }")], `Kit kit; ${result("kit.bump()")}`, 96n],
+    "a method reads its const parameter": [[PAIR, takes("uint64 read(const Pair p) const { return p.first * 10 + p.second; }")], `${ONE_PAIR} Kit kit; ${result("kit.read(pair)")}`, 56n],
+    "a written copy constructor, by const reference is no copy": [[COUNTING, "static uint64 take(const Box& b) { return b.kept; }"], `Box one(5); ${result("take(one)")}`, 10n],
+    "a written copy constructor, a helper": [[COUNTING, "static uint64 take(Box b) { return b.kept; }"], `Box one(5); ${result("take(one) * 100 + take(Box(7))")}`, 1114n],
+    "a written copy constructor, a method": [[COUNTING, takes("uint64 take(Box b) const { return b.kept; }")], GIVEN_TWICE((argument) => `kit.take(${argument})`), 1114n],
+    "a written copy constructor, a static method": [[COUNTING, takes("static uint64 take(Box b) { return b.kept; }")], GIVEN_TWICE((argument) => `Kit::take(${argument})`), 1114n],
+    "a written copy constructor, a method that returns a reference": [[COUNTING, takes("uint64& take(Box b) { kept = b.kept; return kept; }")], GIVEN_TWICE((argument) => `kit.take(${argument})`), 1114n],
+    "a written copy constructor, a method of a struct inside a struct": [[COUNTING, "struct Outer { struct Inner { uint64 kept; Inner& take(Box b) { kept = b.kept; return *this; } }; Inner inner; };"], `Box one(5); Outer outer; outer.inner.kept = 0; uint64 first = outer.inner.take(one).kept; uint64 second = outer.inner.take(Box(7)).kept; ${result("first * 100 + second")}`, 1114n],
+    "a written copy constructor, a class template's method": [[COUNTING, "template <typename T> struct Holder { T kept; uint64 take(Box b) const { return b.kept; } };"], `Box one(5); Holder<uint64> h; ${result("h.take(one) * 100 + h.take(Box(7))")}`, 1114n],
+    "a written copy constructor, a sibling": [[COUNTING, takes("uint64 inner(Box b) const { return b.kept; } uint64 outer(const Box& b) const { return inner(b) * 100 + inner(Box(7)); }")], `Box one(5); Kit kit; ${result("kit.outer(one)")}`, 1114n],
+    "a written copy constructor, an operator": [["struct Box { uint64 kept; Box(uint64 a) { kept = a * 2; } Box(const Box& other) { kept = other.kept + 1; } uint64 operator+(Box other) const { return kept + other.kept; } };"], `Box one(5); Box other(6); ${result("one + other")}`, 23n],
+    "a written copy constructor, a free operator": [[], `OverEdgeCount one(5); OverEdgeCount other(6); ${result("one + other")}`, 24n, ["struct OverEdgeCount { uint64 kept; OverEdgeCount(uint64 a) { kept = a * 2; } OverEdgeCount(const OverEdgeCount& other) { kept = other.kept + 1; } };", "static uint64 operator+(OverEdgeCount a, OverEdgeCount b) { return a.kept + b.kept; }"]],
+    "a written copy constructor, a method that returns its object": [[COUNTING, takes("Kit& take(Box b) { kept = b.kept; return *this; }")], `Box one(5); Kit kit; kit.kept = 0; ${result("kit.take(one).kept * 100 + kit.take(Box(7)).kept")}`, 1114n],
+    "a written copy constructor, a constructor": [[COUNTING, "struct Two { uint64 kept; Two(Box b) { kept = b.kept; } };"], `Box one(5); Two two(one); Two three(Box(7)); ${result("two.kept * 100 + three.kept")}`, 1114n],
+    "a written copy constructor, handed on by value": [[COUNTING, "static uint64 inner(Box b) { return b.kept; }", "static uint64 outer(Box b) { return inner(b); }"], `Box one(5); ${result("outer(one)")}`, 12n],
+    "a written copy constructor, a default argument": [[COUNTING, takes("uint64 take(Box b = Box(7)) const { return b.kept; }")], `Kit kit; ${result("kit.take()")}`, 14n],
+    "a written copy constructor, a by-value parameter returned": [[COUNTING, "static Box back(Box b) { return b; }"], `Box one(5); Box two = back(one); ${result("two.kept")}`, 12n],
+    "a written copy constructor of a base, a derived object given": [[...COUNTING_BASE, "static uint64 take(Base b) { return b.kept; }"], `Wide wide; wide.kept = 5; wide.more = 6; ${result("take(wide)")}`, 6n],
+};
+
 const TABLES: Record<string, Rows> = {
+    "an object built from one of its own class": COPIES,
+    "a class taken by value": BY_VALUE,
     "a body written for one instance of a class template": INSTANCE_BODIES,
     "a helper of the contract": HELPERS,
     "a method of a struct": METHODS,
@@ -724,6 +818,9 @@ const CLANG_ONLY: Record<string, [members: string[], body: string, message: RegE
     "an overload picked by a cast to a template's number": [[PAIR, "static uint64 take(const Pair& p) { return 1; }", "static uint64 take(uint64 a) { return 2; }", "template <typename T> static uint64 pass(T value) { return take((T)value); }"], `${ONE_PAIR} uint64 n = 1; ${result("pass(pair) * 10 + pass(n)")}`, CHOICE("take"), 12n],
     "a method assigns its own object a braced list": [["struct Sw { uint64 first; uint64 second; void flip() { *this = {second, first}; } };"], `Sw sw; sw.first = 5; sw.second = 6; sw.flip(); ${result("sw.first * 10 + sw.second")}`, /could not be built from this initializer/, 65n],
     "an id assigned empty braces": [[], `id who = SELF; who = {}; ${result("who == NULL_ID ? 7 : 3")}`, /m256i::m256i expects 4 argument\(s\), got 0/, 7n],
+    "a written copy constructor, a choice between an object and a temporary": [[COUNTING], `Box one(5); bit flag = true; Box two = flag ? one : Box(6); ${result("two.kept")}`, /a choice between an object and a temporary of a class that writes its copy constructor is not supported/, 11n],
+    "a bare sibling's reference result copied": [[PAIR, "struct Rack { Pair got; Pair& ref() { return got; } uint64 viaSibling() { Pair two = ref(); return two.first; } };"], `Rack rack; rack.got.first = 5; rack.got.second = 6; ${result("rack.viaSibling()")}`, /a value given for 'Pair' has no address to take/, 5n],
+    "a bare sibling's reference result copied, a written copy constructor": [[COUNTING, "struct Shelf { Box got; uint64 spare; Box& ref() { return got; } uint64 viaSibling() { Box two = ref(); return two.kept; } };"], `Shelf shelf{Box(5), 1}; ${result("shelf.viaSibling()")}`, /a value given for 'Box' has no address to take/, 11n],
     "a conversion function of a temporary": [[ONE, "struct Trio { uint64 a; uint64 b; uint64 c; operator One() const { return { a + b + c }; } };"], `One one = Trio{1, 2, 3}; ${result("one.first")}`, /a value given for 'One' has no address to take/, 6n],
 };
 

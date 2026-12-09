@@ -1,8 +1,9 @@
-import { AstKind, type WatValueType } from "../../../shared/enums";
-import { classifyMethodParam } from "../calls/containers";
+import { AstKind, WatNodeType, type WatValueType } from "../../../shared/enums";
+import { classifyMethodParam, takenByValue } from "../calls/containers";
 import { FunctionEmissionContext, ResolvedAddress, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression, Statement, FunctionDecl } from "../../../ast";
 import { addrIr } from "../memory/memory-operations";
+import * as watIr from "../wat-ir";
 import { constQualifiedTarget, rejectMutatingCallOnReadOnly } from "../memory/address-resolution";
 import type { ReferenceSpills } from "../memory/reference-arguments";
 // Resolve reference-returning inline member calls as addresses.
@@ -109,10 +110,20 @@ export function emitInlineStructMethod(
         const argument = callArguments[parameterIndex] ?? parameter.defaultValue;
         const paramType = context.programAnalysis.substInBindings(context.programAnalysis.derefType(parameter.type), bind);
         if (argument) {
-            const value = cls.isAddr
-                ? addrIr(context.lowering.argAddr(context, argument, context.programAnalysis.sizeOfType(paramType, bind), paramType, cls.readOnlyRef === true, spills))
-                : context.lowering.lowerValueExpression(context, argument);
+            const size = context.programAnalysis.sizeOfType(paramType, bind);
+            const value = takenByValue(cls)
+                ? addrIr(context.lowering.initialValueAddress(context, argument, size, paramType))
+                : cls.isAddr
+                  ? addrIr(context.lowering.argAddr(context, argument, size, paramType, cls.readOnlyRef === true, spills))
+                  : context.lowering.lowerValueExpression(context, argument);
             context.lines.push(`    ${context.lowering.setLocal(context, slot, value)}`);
+        }
+        // a class taken by value is the body's own object: what the body writes stays out of the caller's.
+        if (argument && takenByValue(cls)) {
+            const size = context.programAnalysis.sizeOfType(paramType, bind);
+            const own = context.lowering.allocateScratchSlot(context, size);
+            context.lines.push(`    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", addrIr(own), watIr.localGet(slot, WatNodeType.I32), watIr.i32Constant(size)))}`);
+            context.lines.push(`    ${context.lowering.setLocal(context, slot, addrIr(own))}`);
         }
         // Keep dependent fields concrete inside the inlined body: leaving `T` made a `const T&` parameter fall back to a signed 32-bit load.
         params.set(parameter.name, {

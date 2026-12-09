@@ -94,6 +94,14 @@ function methodDefinition(
     };
     return { owner, resolved: programAnalysis.resolveSourceMethodDefinition(owner, ownerArguments, method, argumentCount, choose), split };
 }
+/** Whether a method call hands back a reference: the value it gives is an object that is there already. */
+export function callNamesObject(context: FunctionEmissionContext, expression: Expression): boolean {
+    if (expression.kind !== AstKind.CALL && expression.kind !== AstKind.TEMPLATE_CALL) return false;
+    // a sibling called by its bare name gives no class object yet, so only `object.method()` is asked.
+    if (expression.callee.kind !== AstKind.MEMBER_ACCESS) return false;
+    const owner = context.lowering.inspectExpressionAddress(context, expression.callee.object)?.type;
+    return methodDefinition(context.programAnalysis, owner, expression.callee.member, expression.callArguments.length, argumentsOf(context, expression))?.resolved?.definition.returnType.kind === AstKind.REFERENCE;
+}
 // the declared return type of `ownerType::method`, wherever the owner came from: an object, the enclosing class, or a bound template parameter.
 export function methodReturnType(programAnalysis: ProgramAnalysis, declaredOwner: TypeSpec | null | undefined, method: string, argumentCount?: number, given?: CallArguments): TypeSpec | null {
     const found = methodDefinition(programAnalysis, declaredOwner, method, argumentCount, given);

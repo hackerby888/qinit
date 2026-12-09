@@ -73,6 +73,10 @@ export function constructU128(context: FunctionEmissionContext, callArguments: E
     context.lines.push(`    ${compiled.call}`);
     return destination;
 }
+// `uint128(a)` and `uint128{a}` with one uint128 given copy it, as the implicit copy constructor does; the class writes no constructor that takes one.
+function builtU128(context: FunctionEmissionContext, callArguments: Expression[]): watIr.WatNode {
+    return callArguments.length === 1 && isU128Expr(context, callArguments[0]) ? lowerUint128Expression(context, callArguments[0]) : constructU128(context, callArguments);
+}
 export function sourceU128Result(
     context: FunctionEmissionContext,
     method: string,
@@ -88,8 +92,8 @@ export function sourceU128Result(
 // Materialize a uint128 expression into a 16-byte slot (low@0, high@8); arithmetic and comparisons come from platform/uint128.h's own method bodies.
 export function lowerUint128Expression(context: FunctionEmissionContext, expression: Expression): watIr.WatNode {
     if (expression.kind === AstKind.PAREN) return lowerUint128Expression(context, expression.expression);
-    if (expression.kind === AstKind.INITIALIZER_LIST) return constructU128(context, expression.expressions);
-    if (expression.kind === AstKind.CONSTRUCT && isUint128(context.programAnalysis, expression.type)) return constructU128(context, expression.callArguments);
+    if (expression.kind === AstKind.INITIALIZER_LIST) return builtU128(context, expression.expressions);
+    if (expression.kind === AstKind.CONSTRUCT && isUint128(context.programAnalysis, expression.type)) return builtU128(context, expression.callArguments);
     if (expression.kind === AstKind.C_CAST || expression.kind === AstKind.STATIC_CAST) {
         if (isU128Expr(context, expression.expression)) return lowerUint128Expression(context, expression.expression);
         return constructU128(context, [expression.expression]);
@@ -101,7 +105,7 @@ export function lowerUint128Expression(context: FunctionEmissionContext, express
         const bound = context.thisBind?.types.get(expression.callee.name);
         const constructor =
             expression.callee.name === "uint128" || expression.callee.name === "uint128_t" || (bound ? isUint128(context.programAnalysis, bound) : false);
-        if (constructor) return constructU128(context, expression.callArguments);
+        if (constructor) return builtU128(context, expression.callArguments);
         if (symbolBaseName(expression.callee.name) === "div" && MATH_INTRINSIC_NAMES.has("div") && expression.callArguments.length === 2) {
             // Assert only: authoritative div must lower to a 16-byte aggregate return. Emitting it is the
             // general branch's job below, which handles every helper of that shape rather than this one.

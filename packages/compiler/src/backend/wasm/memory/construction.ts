@@ -102,6 +102,17 @@ export function emitConstruct(context: FunctionEmissionContext, dstAddr: string,
             return true;
         }
     }
+    // one argument of the class itself, or of a class derived from it, and no copy constructor written: the implicit one copies the bytes.
+    if (callArguments.length === 1) {
+        const bindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
+        const given = context.lowering.deduceMethodArgumentType(context, callArguments[0]);
+        if (given && context.programAnalysis.isAggregateType(given) && context.programAnalysis.bindsAsClass(given, type, bindings) && !context.lowering.writesCopyConstructor(context.programAnalysis, type, bindings)) {
+            const source = context.lowering.emitAddress(context, callArguments[0]);
+            if (!source) throw new Error(`a value given for '${context.programAnalysis.typeKey(type)}' has no address to take`);
+            context.lines.push(`    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", addrIr(dstAddr), addrIr(source), watIr.i32Constant(context.programAnalysis.sizeOfType(resolved, bindings))))}`);
+            return true;
+        }
+    }
     if (owner && context.programAnalysis.templateMethods.get(owner)?.has(owner)) {
         const instance: TypeSpec & {
             kind: AstKind.TEMPLATE_INSTANCE;
@@ -141,7 +152,11 @@ export function emitConstruct(context: FunctionEmissionContext, dstAddr: string,
             const nestedArgs = context.lowering.inPlaceArguments(context, argument, field.type);
             if (nestedArgs && emitConstruct(context, watIr.serializeWatNode(fieldDestination), field.type, nestedArgs)) continue;
             // a field of a class takes its value as a parameter of that class would: as the class, a base, or through a constructor or a conversion function.
-            const src = context.programAnalysis.isAggregateType(field.type) ? context.lowering.argAddr(context, argument, field.size, field.type) : context.lowering.emitAddress(context, argument);
+            if (context.programAnalysis.isAggregateType(field.type)) {
+                context.lowering.storeInitialValue(context, watIr.serializeWatNode(fieldDestination), argument, field.size, field.type);
+                continue;
+            }
+            const src = context.lowering.emitAddress(context, argument);
             // an argument with no address is a shape this lowering does not know, and the field must not stay zero behind its back.
             if (!src) throw new Error(`field '${field.name}' of '${context.programAnalysis.typeKey(resolved)}' cannot be initialised from this expression`);
             context.lines.push(`    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", fieldDestination, addrIr(src), watIr.i32Constant(field.size)))}`);

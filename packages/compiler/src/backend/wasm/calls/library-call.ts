@@ -23,6 +23,7 @@ export function helperCallOps(
             if (parameter.isAddr) {
                 // a null pointer is the address 0, not the address of a slot that holds 0.
                 if (argument.kind === AstKind.NULLPTR_LITERAL) return "(i32.const 0)";
+                if (parameter.byValAgg) return context.lowering.initialValueAddress(context, argument, context.programAnalysis.sizeOfType(parameter.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS), parameter.type);
                 return context.lowering.argAddr(
                     context,
                     argument,

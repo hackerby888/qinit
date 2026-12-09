@@ -1,4 +1,4 @@
-import { AstKind, WatNodeType } from "../../../shared/enums";
+import { AstKind, UnaryOp, WatNodeType } from "../../../shared/enums";
 import { SCALAR_SIZE } from "../abi/tables";
 import { SIGNED_SCALARS } from "../../../shared/scalar-sizes";
 import { ProgramAnalysis } from "../../../semantics/program-analysis";
@@ -35,13 +35,33 @@ export function allocateScratchSlotNode(context: FunctionEmissionContext, size: 
 export function allocateScratchSlot(context: FunctionEmissionContext, size: number): string {
     return watIr.serializeWatNode(allocateScratchSlotNode(context, size));
 }
+// an expression that names an object there already, where a temporary or a call by value makes the value for this use.
+function namesObject(context: FunctionEmissionContext, expression: Expression): boolean {
+    if (expression.kind === AstKind.PAREN) return namesObject(context, expression.expression);
+    if (expression.kind === AstKind.TERNARY) {
+        const named = namesObject(context, expression.then);
+        // one arm an object and one a temporary: the copy constructor runs for the first alone, which one address for both cannot say.
+        if (named !== namesObject(context, expression.else_)) throw new Error("a choice between an object and a temporary of a class that writes its copy constructor is not supported");
+        return named;
+    }
+    return expression.kind === AstKind.IDENTIFIER || expression.kind === AstKind.MEMBER_ACCESS || expression.kind === AstKind.SUBSCRIPT || (expression.kind === AstKind.UNARY_OP && expression.operator === UnaryOp.DEREFERENCE) || context.lowering.callNamesObject(context, expression);
+}
+/** The address of the value a new object of a class starts as: the value argAddr finds, copied by the class's own copy constructor when it writes one and the value is another object. */
+export function initialValueAddress(context: FunctionEmissionContext, expression: Expression, size: number, type: TypeSpec): string {
+    return classArgumentAddress(context, expression, size, type, true);
+}
+/** Starts the new object of a class at an address as this value: a constructor that makes the value builds it there, any other value is copied in. */
+export function storeInitialValue(context: FunctionEmissionContext, destination: string, expression: Expression, size: number, type: TypeSpec): void {
+    const source = classArgumentAddress(context, expression, size, type, true, destination);
+    if (source !== destination) context.lines.push(`    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", addrIr(destination), addrIr(source), watIr.i32Constant(size)))}`);
+}
 // The address of an argument for a class parameter. A value of that class, or of one derived from it, is passed where it stands;
 // any other value reaches the parameter as C++ converts an argument: through one constructor of the class, or a conversion function of its own.
-function classArgumentAddress(context: FunctionEmissionContext, expression: Expression, size: number, type: TypeSpec): string {
+function classArgumentAddress(context: FunctionEmissionContext, expression: Expression, size: number, type: TypeSpec, copied = false, into?: string): string {
     const { programAnalysis, lowering } = context;
     const bindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
     const built = (callArguments: Expression[]): string => {
-        const slot = allocateScratchSlot(context, size);
+        const slot = into ?? allocateScratchSlot(context, size);
         if (!lowering.emitConstruct(context, slot, type, callArguments)) throw new Error(`'${programAnalysis.typeKey(type)}' could not be built from this initializer`);
         return slot;
     };
@@ -55,6 +75,7 @@ function classArgumentAddress(context: FunctionEmissionContext, expression: Expr
 
     // a value nothing can type is passed where it stands, as it was.
     if (!given || (isClass && programAnalysis.bindsAsClass(given, type, bindings))) {
+        if (copied && given && lowering.writesCopyConstructor(programAnalysis, type, bindings) && namesObject(context, expression)) return built([expression]);
         const address = lowering.emitAddress(context, expression);
         if (!address) throw new Error(`a value given for '${programAnalysis.typeKey(type)}' has no address to take`);
         return address;

@@ -20,6 +20,10 @@ export interface FunctionLoweringServices {
     emitCompound: typeof import("../statements/compound-emitter").emitCompound;
     emitConstruct: typeof import("../memory/construction").emitConstruct;
     constructorTakes: typeof import("../calls/overload-ranking").constructorTakes;
+    writesCopyConstructor: typeof import("../calls/overload-ranking").writesCopyConstructor;
+    initialValueAddress: typeof import("../memory/memory-operations").initialValueAddress;
+    storeInitialValue: typeof import("../memory/memory-operations").storeInitialValue;
+    bindPrivateCopies: typeof import("./function-emitter").bindPrivateCopies;
     conversionFunction: typeof import("../calls/overload-ranking").conversionFunction;
     emitContainerCall: typeof import("../calls/containers").emitContainerCall;
     emitDiscardedExpression: typeof import("../expressions/discarded-expression").emitDiscardedExpression;
@@ -54,6 +58,7 @@ export interface FunctionLoweringServices {
     newValueTmp: typeof import("../expressions/assignment").newValueTmp;
     pickHelperOverload: typeof import("../calls/library-call").pickHelperOverload;
     promoteInfo: typeof import("../expressions/conversions").promoteInfo;
+    callNamesObject: typeof import("../expressions/conversions").callNamesObject;
     resolveContainerElem: typeof import("../memory/construction").resolveContainerElem;
     resolveExpressionAddress: typeof import("../memory/address-resolution").resolveExpressionAddress;
     resolveLvalue: typeof import("../memory/address-resolution").resolveLvalue;

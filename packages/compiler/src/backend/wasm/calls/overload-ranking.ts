@@ -1,5 +1,6 @@
 import { AstKind, UnsupportedFeature } from "../../../shared/enums";
 import { SCALAR_SIZE } from "../../../shared/scalar-sizes";
+import { INTRINSIC_CLASSES, symbolBaseName } from "../abi/tables";
 import { isSignedScalarType } from "../memory/memory-operations";
 import type { Expression, TypeSpec } from "../../../ast";
 import type { ProgramAnalysis } from "../../../semantics/program-analysis";
@@ -94,26 +95,40 @@ export interface OverloadFit {
     typed: boolean;
 }
 
-/** Whether one constructor of a class takes a value of this type as its only argument. Asked only for a value that is not of the class, so a copy constructor never answers. */
-export function constructorTakes(programAnalysis: ProgramAnalysis, classType: TypeSpec, from: TypeSpec, templateBindings: TemplateBindings): boolean {
+// what each constructor of a class takes when it is given one argument.
+function constructorOperands(programAnalysis: ProgramAnalysis, classType: TypeSpec, templateBindings: TemplateBindings): TypeSpec[] {
     const resolved = programAnalysis.resolveType(programAnalysis.derefType(classType), templateBindings);
 
-    if (resolved.kind !== AstKind.NAME && resolved.kind !== AstKind.TEMPLATE_INSTANCE) return false;
+    if (resolved.kind !== AstKind.NAME && resolved.kind !== AstKind.TEMPLATE_INSTANCE) return [];
 
     let offered: ResolvedSourceMethod[] = [];
     const only = programAnalysis.resolveSourceMethodDefinition(resolved.name, resolved.kind === AstKind.TEMPLATE_INSTANCE ? resolved.callArguments : [], resolved.name, 1, (viable) => (offered = viable)[0]);
 
-    return (offered.length ? offered : only ? [only] : []).some((constructor) => {
+    return (offered.length ? offered : only ? [only] : []).flatMap((constructor) => {
         const parameters = constructor.definition.functionParameters ?? [];
 
-        if (!parameters.length || parameters.slice(1).some((parameter) => parameter.defaultValue === undefined)) return false;
+        if (!parameters.length || parameters.slice(1).some((parameter) => parameter.defaultValue === undefined)) return [];
 
-        const taken = programAnalysis.substInBindings(programAnalysis.derefType(parameters[0].type), constructor.ownerBindings);
+        return [programAnalysis.substInBindings(programAnalysis.derefType(parameters[0].type), constructor.ownerBindings)];
+    });
+}
 
+/** Whether one constructor of a class takes a value of this type as its only argument. */
+export function constructorTakes(programAnalysis: ProgramAnalysis, classType: TypeSpec, from: TypeSpec, templateBindings: TemplateBindings): boolean {
+    return constructorOperands(programAnalysis, classType, templateBindings).some((taken) => {
         if (programAnalysis.isAggregateType(from)) return programAnalysis.bindsAsClass(from, taken, templateBindings);
 
         return !programAnalysis.isAggregateType(taken) && (conversionRank(programAnalysis, from, taken) ?? CONVERSION_RANK.none) < CONVERSION_RANK.userDefined;
     });
+}
+
+/** Whether a class writes a copy constructor that has to run when one of its objects is copied. `id` and `m256i` write theirs and are copied as bytes all the same. */
+export function writesCopyConstructor(programAnalysis: ProgramAnalysis, classType: TypeSpec, templateBindings: TemplateBindings): boolean {
+    const resolved = programAnalysis.resolveType(programAnalysis.derefType(classType), templateBindings);
+
+    if ((resolved.kind !== AstKind.NAME && resolved.kind !== AstKind.TEMPLATE_INSTANCE) || INTRINSIC_CLASSES.has(symbolBaseName(resolved.name))) return false;
+
+    return constructorOperands(programAnalysis, classType, templateBindings).some((taken) => programAnalysis.isAggregateType(taken) && !programAnalysis.differentTypes(taken, classType, templateBindings));
 }
 
 /** The name of the conversion function a class declares for the wanted type (`operator Asset() const`), or null: the other way a class reaches a parameter of another class. */

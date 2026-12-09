@@ -1,6 +1,6 @@
 import { AstKind, WatNodeType } from "../../../shared/enums";
 import { getFunctionLoweringServices } from "../functions/function-lowering-registry";
-import { classifyMethodParam } from "./containers";
+import { classifyMethodParam, takenByValue } from "./containers";
 import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { qpiWrapperMethod } from "./call-shape";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS, CompiledMethod, TemplateBindings, FieldLayout } from "../types";
@@ -86,15 +86,8 @@ export function emitProposalProxyAddr(
         const callArgument = expression.callArguments[methodParameterIndex];
         if (!callArgument) return methodParameter.isAddr ? "(i32.const 0)" : "(i64.const 0)";
         const paramType = context.programAnalysis.substInBindings(context.programAnalysis.derefType(methodParameter.type), bind);
-        return methodParameter.isAddr
-            ? context.lowering.argAddr(
-                  context,
-                  callArgument,
-                  context.programAnalysis.sizeOfType(paramType, bind),
-                  paramType,
-                  methodParameter.readOnlyRef === true,
-              )
-            : context.lowering.emitValue(context, callArgument);
+        if (takenByValue(methodParameter)) return context.lowering.initialValueAddress(context, callArgument, context.programAnalysis.sizeOfType(paramType, bind), paramType);
+        return methodParameter.isAddr ? context.lowering.argAddr(context, callArgument, context.programAnalysis.sizeOfType(paramType, bind), paramType, methodParameter.readOnlyRef === true) : context.lowering.emitValue(context, callArgument);
     });
     const scratchAddress = context.lowering.allocateScratchSlot(context, cm.retAgg!);
     context.lines.push(
@@ -138,15 +131,8 @@ export function callProxy(
         const callArgument = callArguments[methodParameterIndex];
         if (!callArgument) return methodParameter.isAddr ? "(i32.const 0)" : "(i64.const 0)";
         const paramType = context.programAnalysis.substInBindings(context.programAnalysis.derefType(methodParameter.type), bind);
-        return methodParameter.isAddr
-            ? context.lowering.argAddr(
-                  context,
-                  callArgument,
-                  context.programAnalysis.sizeOfType(paramType, bind),
-                  paramType,
-                  methodParameter.readOnlyRef === true,
-              )
-            : context.lowering.emitValue(context, callArgument);
+        if (takenByValue(methodParameter)) return context.lowering.initialValueAddress(context, callArgument, context.programAnalysis.sizeOfType(paramType, bind), paramType);
+        return methodParameter.isAddr ? context.lowering.argAddr(context, callArgument, context.programAnalysis.sizeOfType(paramType, bind), paramType, methodParameter.readOnlyRef === true) : context.lowering.emitValue(context, callArgument);
     });
     // Write aggregate proxy returns through a leading destination slot.
     if (cm.retAgg) {
@@ -314,6 +300,7 @@ export function emitProxyMethodFn(
             type: programAnalysis.substInBindings(programAnalysis.derefType(fnParam.type), bind),
         });
     if (def.body) context.lowering.collectFunctionLocals(def.body, context);
+    context.lowering.bindPrivateCopies(context, cm.functionParameters.filter(takenByValue).map((fnParam) => fnParam.name), bind);
     if (def.body) context.lowering.emitStatement(context, def.body);
     const retParam = cm.retAgg ? "(param $__qinit_ret i32) " : "";
     const paramDecls = cm.functionParameters.map((fnParam) => `(param $${fnParam.name} ${fnParam.wasmType})`).join(" ");
