@@ -196,7 +196,6 @@ export function registerTopLevelDeclarations(
                     keepMethodBody(programAnalysis.methodBodiesByDeclaration, structDeclaration, fn.name, def);
                     // overloads (isValid() vs static isValid(y,m,d,...)) are additionally keyed by arity so an arity-aware lookup picks the right one;
                     const akey = `${fn.name}/${(fn.params ?? []).length}`;
-                    if (fn.params[0]) into.set(`${akey}@${programAnalysis.typeKey(programAnalysis.derefType(fn.params[0].type))}`, def);
                     if (!into.has(akey)) into.set(akey, def);
                     const firstDefault = fn.params.findIndex((param) => param.defaultValue !== undefined);
                     if (firstDefault >= 0) {
@@ -209,8 +208,6 @@ export function registerTopLevelDeclarations(
                     // Also under the declaration itself — see captureStructMethods for why the name-keyed table cannot tell two classes spelled alike apart.
                     if (!programAnalysis.methodsByDeclaration.has(structDeclaration)) programAnalysis.methodsByDeclaration.set(structDeclaration, new Map());
                     const owned = programAnalysis.methodsByDeclaration.get(structDeclaration)!;
-                    const typedKey = fn.params[0] ? `${akey}@${programAnalysis.typeKey(programAnalysis.derefType(fn.params[0].type))}` : null;
-                    if (typedKey) owned.set(typedKey, def);
                     if (!owned.has(akey)) owned.set(akey, def);
                     if (!owned.has(fn.name)) owned.set(fn.name, def);
                 }
@@ -278,7 +275,6 @@ export function registerTopLevelDeclarations(
                         : (classMember as FunctionDecl).params;
                 const functionName = memberDeclaration.name;
                 const akey = `${functionName}/${functionParameters.length}`;
-                if (functionParameters[0]) into.set(`${akey}@${programAnalysis.typeKey(programAnalysis.derefType(functionParameters[0].type))}`, def);
                 if (!into.has(akey)) into.set(akey, def);
                 if (!into.has(functionName)) into.set(functionName, def);
             }

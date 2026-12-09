@@ -331,7 +331,7 @@ function completionsOf(target: Target): MemberCompletion[] {
             });
         }
     }
-    // templateMethods keys a method under `name`, `name/arity` and `name/arity@type`; the bare name is the one.
+    // templateMethods keys a method under `name` and `name/arity`; the bare name is the one.
     for (const [key, definition] of target.methods) {
         if (!key.includes("/")) push(definition, key);
     }
