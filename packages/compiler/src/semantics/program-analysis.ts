@@ -77,7 +77,6 @@ export class ProgramAnalysis {
     methodBodies: Map<string, Map<string, FunctionTemplateDecl[]>> = new Map(); // class → method name → every body of that name in the order written, which is what an overloaded call is resolved from; a class template's inline bodies are read from the instance instead
     methodBodiesForInstance: Map<string, Map<string, FunctionTemplateDecl[]>> = new Map(); // class template → method name → the bodies written for one instance of it (`template <> ... Holder<uint8>::pick`)
     methodBodiesByDeclaration: Map<StructDecl, Map<string, FunctionTemplateDecl[]>> = new Map(); // the same bodies under the class that declared them
-    indistinctMethods: Set<FunctionTemplateDecl> = new Set(); // methods of one class that share a name, an arity and a first parameter type, which is all the lookup keys on
     declarationIds: Map<object, number> = new Map(); // stable per-declaration id, so an instantiation cache key names one class or one function body and not every one spelled alike
     compiledMethods: Map<string, CompiledMethod> = new Map(); // instantiation cache key → compiled method
     emittedMethodOrder: string[] = []; // emitted WAT, in emission order (appended to module)

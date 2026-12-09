@@ -144,13 +144,16 @@ export function lookupHelper(
         const sd = boundOwner
             ? (context.programAnalysis.structOf(boundOwner, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS) ?? undefined)
             : context.programAnalysis.structByName(ownerName, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
-        const fn = sd?.members.find(
-            (
-                member,
-            ): member is Declaration & {
-                kind: AstKind.FUNCTION;
-            } => member.kind === AstKind.FUNCTION && member.name === method && member.isStatic && !!member.body,
-        );
+        const statics = (sd?.members ?? []).filter((member): member is Declaration & { kind: AstKind.FUNCTION } => member.kind === AstKind.FUNCTION && member.name === method && member.isStatic && !!member.body);
+        let fn = statics[0];
+        if (statics.length > 1) {
+            // several static methods of one name are told apart as helpers are: by every argument.
+            const argumentTypes = expression.callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument));
+            const ranked = rankOverloads(context.programAnalysis, statics.map((member) => ({ member, params: member.params })), argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+            if (!ranked) throw new Error(`no overload of '${name}' takes these arguments`);
+            if (ranked.tied) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, expression.span, name);
+            fn = ranked.candidate.member;
+        }
         if (sd && fn) {
             // Resolve parameter and return types against nested owner declarations.
             const nestedOf = new Map(

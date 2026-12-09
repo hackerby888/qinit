@@ -461,6 +461,33 @@ const SCALAR_KINDS: Rows = {
     "an unnamed enum's constant over a namespace's enumerator": [["enum { NEAR = 5 };", ...picks("uint8", "sint32", "uint64")], result("pick(Far::NEAR) * 10 + pick(NEAR)"), 12n, ["namespace Far { enum Reach : uint8 { NEAR, AWAY }; }"]],
 };
 
+const KIT = "struct Kit { uint64 kept; static uint64 make(uint8 a) { return 1; } static uint64 make(uint64 a) { return 2; } };";
+
+// `Owner::method(...)` is ranked like any call: every static method of the name, by every argument.
+const STATIC_METHODS: Rows = {
+    "by the argument's type": [[KIT], `${SMALL_AND_BIG} ${result("Kit::make(small) * 10 + Kit::make(big)")}`, 12n],
+    "by a later argument's type": [["struct Kit { uint64 kept; static uint64 make(uint64 n, uint8 a) { return 1; } static uint64 make(uint64 n, uint64 a) { return 2; } };"], `${SMALL_AND_BIG} ${result("Kit::make(big, small) * 10 + Kit::make(big, big)")}`, 12n],
+    "called by a sibling": [["struct Kit { uint64 kept; static uint64 make(uint8 a) { return 1; } static uint64 make(uint64 a) { return 2; } uint64 run() const { uint8 small = 1; uint64 big = 1; return make(small) * 10 + make(big); } };"], `Kit kit; ${result("kit.run()")}`, 12n],
+    "on a struct or a number": [[PAIR, "struct Kit { uint64 kept; static uint64 make(const Pair& p) { return 1; } static uint64 make(uint64 a) { return 2; } };"], `Pair pair; pair.first = 5; pair.second = 0; ${result("Kit::make(pair) * 10 + Kit::make(7)")}`, 12n],
+    "the sign of the result, by the argument": [["struct Kit { uint64 kept; static sint8 make(uint8 a) { return -1; } static uint64 make(uint64 a) { return 1; } };"], `${SMALL_AND_BIG} ${result("(Kit::make(small) < 0 ? 7 : 3) * 10 + (Kit::make(big) < 0 ? 7 : 3)")}`, 73n],
+    "the width of the result, by the argument": [["struct Kit { uint64 kept; static uint8 make(uint8 a) { return 10; } static uint64 make(uint64 a) { return 1; } };"], `${SMALL_AND_BIG} ${result("(Kit::make(small) + 250 > 255 ? 1 : 0) * 10 + (uint64)(sizeof(Kit::make(small)))")}`, 11n],
+    "beside a method of the same name": [["struct Kit { uint64 kept; static uint64 make(uint8 a) { return 1; } uint64 make(uint64 a) const { return 2; } };"], `${SMALL_AND_BIG} Kit kit; ${result("Kit::make(small) * 10 + kit.make(big)")}`, 12n],
+    "through a template's parameter": [[KIT, "template <typename T> static uint64 via8(uint8 a) { return T::make(a); }", "template <typename T> static uint64 via64(uint64 a) { return T::make(a); }"], `${SMALL_AND_BIG} ${result("via8<Kit>(small) * 10 + via64<Kit>(big)")}`, 12n],
+    "through a template that deduces the argument": [[KIT, "template <typename T, typename A> static uint64 via(A a) { return T::make(a); }"], `${SMALL_AND_BIG} ${result("via<Kit, uint8>(small) * 10 + via<Kit, uint64>(big)")}`, 12n],
+    "results of two structs": [[PAIR, OTHER, "struct Kit { uint64 kept; static Pair make(uint8 a) { Pair p; p.first = 1; p.second = 0; return p; } static Other make(uint64 a) { Other o; o.first = 2; o.second = 0; return o; } };", "static uint64 take(const Pair& p) { return p.first; }", "static uint64 take(const Other& o) { return o.first + 5; }"], `${SMALL_AND_BIG} ${result("take(Kit::make(small)) * 10 + take(Kit::make(big))")}`, 17n],
+    "a default beside a shorter one": [["struct Kit { uint64 kept; static uint64 make(uint64 a, uint64 b = 5) { return b == 5 ? 1 : 2; } static uint64 make(uint8 a) { return 3; } };"], `${SMALL_AND_BIG} ${result("Kit::make(big) * 100 + Kit::make(big, big) * 10 + Kit::make(small)")}`, 123n],
+    "on a bool, an enum and a number": [[COLOR, "struct Kit { uint64 kept; static uint64 make(bool a) { return 1; } static uint64 make(Color a) { return 2; } static uint64 make(uint8 a) { return 3; } };"], `bool flag = true; Color c = GREEN; uint8 small = 1; ${result("Kit::make(flag) * 100 + Kit::make(c) * 10 + Kit::make(small)")}`, 123n],
+    "of a file-scope struct": [[], `${SMALL_AND_BIG} ${result("OverEdgeKit::make(small) * 10 + OverEdgeKit::make(big)")}`, 12n, ["struct OverEdgeKit { uint64 kept; static uint64 make(uint8 a) { return 1; } static uint64 make(uint64 a) { return 2; } };"]],
+    "a result that picks a helper": [["struct Kit { uint64 kept; static uint8 make(uint8 a) { return a; } static uint64 make(uint64 a) { return a; } };", "static uint64 pick(uint8 a) { return 1; }", "static uint64 pick(uint64 a) { return 2; }"], `${SMALL_AND_BIG} ${result("pick(Kit::make(small)) * 10 + pick(Kit::make(big))")}`, 12n],
+    "one static method, a narrow argument": [["struct Kit { uint64 kept; static uint64 make(uint64 a) { return a + 2; } };"], `${SMALL_AND_BIG} ${result("Kit::make(small) + Kit::make(big)")}`, 6n],
+    "by count": [["struct Kit { uint64 kept; static uint64 make(uint64 a) { return 1; } static uint64 make(uint64 a, uint64 b) { return 2; } };"], `${SMALL_AND_BIG} ${result("Kit::make(small) * 10 + Kit::make(small, big)")}`, 12n],
+    "of a nested struct": [["struct Kit { struct Inner { uint64 kept; static uint64 make(uint8 a) { return 1; } static uint64 make(uint64 a) { return 2; } }; uint64 kept; };"], `${SMALL_AND_BIG} ${result("Kit::Inner::make(small) * 10 + Kit::Inner::make(big)")}`, 12n],
+    "on a struct of the owner's own": [["struct Kit { struct Part { uint64 kept; }; uint64 kept; static uint64 make(const Part& p) { return 1; } static uint64 make(uint64 a) { return 2; } };"], `Kit::Part part; part.kept = 5; ${result("Kit::make(part) * 10 + Kit::make(7)")}`, 12n],
+    "by a literal": [["struct Kit { uint64 kept; static uint64 make(sint32 a) { return 1; } static uint64 make(sint64 a) { return 2; } };"], result("Kit::make(1) * 10 + Kit::make(5000000000)"), 12n],
+    "one overload calls the other by its full name": [["struct Kit { uint64 kept; static uint64 make(uint64 a) { return a + 2; } static uint64 make(uint8 a) { return Kit::make((uint64)a) * 10; } };"], `${SMALL_AND_BIG} ${result("Kit::make(small)")}`, 30n],
+    "on two structs of the owner's own": [["struct Kit { struct Part { uint64 kept; }; struct Bolt { uint64 kept; }; uint64 kept; static uint64 make(const Part& p) { return 1; } static uint64 make(const Bolt& b) { return 2; } };"], `Kit::Part part; part.kept = 5; Kit::Bolt bolt; bolt.kept = 5; ${result("Kit::make(part) * 10 + Kit::make(bolt)")}`, 12n],
+};
+
 const TABLES: Record<string, Rows> = {
     "a body written for one instance of a class template": INSTANCE_BODIES,
     "a helper of the contract": HELPERS,
@@ -469,6 +496,7 @@ const TABLES: Record<string, Rows> = {
     "a method called by a sibling": SIBLINGS,
     "a value given for a class parameter": CLASS_ARGUMENTS,
     "a bool, a bit or an enum given": SCALAR_KINDS,
+    "a static method of a struct": STATIC_METHODS,
     "an overload that calls another": BETWEEN,
     "a function and a template of one name": TEMPLATES,
     "definitions that share a line": ONE_LINE,
@@ -567,6 +595,8 @@ const REFUSED_BY_BOTH: typeof REFUSED = {
     "an enum of no fixed type for uint32 or uint64": [[PLAIN, ...picks("uint32", "uint64")], result("pick(P1)"), CHOICE("pick")],
     "an unnamed enum's constant for uint8 or uint64": [["enum { LIMIT = 5 };", ...picks("uint8", "uint64")], result("pick(LIMIT)"), CHOICE("pick")],
     "one of a bool and a bit, two methods": [[over("bool", "uint8")], `Over over; ${FLAGS} ${result("over.pick(flag ? flag : one)")}`, /ambiguous call to Over::pick/],
+    "static methods, a wide number for two narrow ones": [["struct Kit { uint64 kept; static uint64 make(uint8 a) { return 1; } static uint64 make(uint16 a) { return 2; } };"], `${SMALL_AND_BIG} ${result("Kit::make(big)")}`, CHOICE("Kit::make")],
+    "static methods, a struct for two numbers": [[PAIR, KIT], `Pair pair; pair.first = 5; pair.second = 0; ${result("Kit::make(pair)")}`, /no overload of 'Kit::make' takes these arguments/],
 };
 
 const WHICH = "struct Box { uint64 kept; uint64 which() { return 1; } uint64 which() const { return 2; } };";
@@ -588,6 +618,8 @@ const CLANG_ONLY: Record<string, [members: string[], body: string, message: RegE
     "an enum built in place from a number": [[COLOR, "static uint64 take(Color a) { return a == GREEN ? 7 : 3; }"], result("take(Color(1))"), /unsupported call as value \[Color\(1\)\]/, 7n],
     "an auto local from a method of a local object": [["struct Box { uint64 kept; bool yes() const { return true; } };"], `Box box; auto f = box.yes(); ${result("f ? 7 : 3")}`, /unsupported type deduction for auto local 'f'/, 7n],
     "an enumerator named through the struct that holds its enum": [["struct Kit { enum Part : uint8 { BOLT, NUT }; uint64 kept; uint64 pick(Part a) const { return 1; } uint64 pick(uint8 a) const { return 2; } };"], `Kit kit; ${result("kit.pick(Kit::NUT) * 10 + kit.pick((uint8)1)")}`, /unknown identifier 'Kit::NUT'/, 12n],
+    "a class template's static method, named by its instance": [["template <typename T> struct Holder { T kept; static uint64 make(uint8 a) { return 1; } static uint64 make(uint64 a) { return 2; } };"], `${SMALL_AND_BIG} ${result("Holder<uint64>::make(small) * 10 + Holder<uint64>::make(big)")}`, /unsupported call as value \[Holder::make\(1\)\]/, 12n],
+    "a static method that calls another static by its bare name": [["struct Kit { uint64 kept; static uint64 inner(uint64 a) { return a + 2; } static uint64 outer(uint8 a) { return inner(a) * 10; } };"], `${SMALL_AND_BIG} ${result("Kit::outer(small)")}`, /unsupported call as value \[inner\(1\)\]/, 30n],
 };
 
 const errorsOf = async (source: string) => (await compile(source)).diagnostics.filter((diagnostic) => diagnostic.severity === DiagnosticSeverity.ERROR).map((diagnostic) => diagnostic.message).join("\n");

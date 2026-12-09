@@ -210,7 +210,6 @@ export function registerTopLevelDeclarations(
                     if (!programAnalysis.methodsByDeclaration.has(structDeclaration)) programAnalysis.methodsByDeclaration.set(structDeclaration, new Map());
                     const owned = programAnalysis.methodsByDeclaration.get(structDeclaration)!;
                     const typedKey = fn.params[0] ? `${akey}@${programAnalysis.typeKey(programAnalysis.derefType(fn.params[0].type))}` : null;
-                    noteIndistinctMethod(programAnalysis, owned, typedKey ?? akey, def);
                     if (typedKey) owned.set(typedKey, def);
                     if (!owned.has(akey)) owned.set(akey, def);
                     if (!owned.has(fn.name)) owned.set(fn.name, def);
@@ -403,12 +402,6 @@ export function keepMethodBody<Owner>(table: Map<Owner, Map<string, FunctionTemp
     const kept = bodies.get(name);
     if (kept) kept.push(definition);
     else bodies.set(name, [definition]);
-}
-
-// the method tables key on name, arity and first parameter type, so two bodies alike in all three (a const and a non-const twin, or overloads that part later) answer to one key.
-export function noteIndistinctMethod(programAnalysis: ProgramAnalysis, owned: Map<string, FunctionTemplateDecl>, key: string, def: FunctionTemplateDecl): void {
-    const twin = owned.get(key);
-    if (twin && twin.body !== def.body) programAnalysis.indistinctMethods.add(twin).add(def);
 }
 
 export function registerLibFnTemplate(programAnalysis: ProgramAnalysis, key: string, fn: FunctionTemplateDecl): void {

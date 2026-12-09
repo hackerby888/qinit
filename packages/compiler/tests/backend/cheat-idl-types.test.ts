@@ -116,6 +116,31 @@ struct Meth : public ContractBase {
     ]);
 });
 
+// a print has no arguments ranked for it: overloads that return one type print as that type, overloads that return two ship the whole register, and neither refuses the contract.
+test("an overloaded method prints as the type its bodies agree on", async () => {
+    const source = `using namespace QPI;
+struct Over2 {};
+struct Over : public ContractBase {
+    struct Kit { uint64 kept; sint8 pick(uint8 a) const { return -1; } uint64 pick(uint64 a) const { return 2; } uint16 same(uint8 a) const { return 1; } uint16 same(uint64 a) const { return 2; } };
+    struct StateData { uint64 total; };
+    struct Get_input { uint8 small; uint64 big; };
+    struct Get_output { uint64 v; };
+    struct Get_locals { Kit kit; };
+    PUBLIC_FUNCTION_WITH_LOCALS(Get) {
+        CC_PRINT(locals.kit.same(input.small), locals.kit.pick(input.small), locals.kit.pick(input.big));
+    }
+    REGISTER_USER_FUNCTIONS_AND_PROCEDURES() { REGISTER_USER_FUNCTION(Get, 1); }
+};`;
+    const compiled = await compileContractWithTypeScript({ source, contractName: "Over", slot: 28, arenaSizeBytes: 1024 * 1024 });
+
+    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    expect(valueParts(compiled.idl!.cheats)).toEqual([
+        ["locals.kit.same(input.small)", "uint16", 2],
+        ["locals.kit.pick(input.small)", "uint64", 8],
+        ["locals.kit.pick(input.big)", "uint64", 8],
+    ]);
+});
+
 // an rvalue rides the register sign-extended, so its C++ type decides how many of those bytes are the value and whether they are signed.
 test("an arithmetic temporary prints as its C++ type", async () => {
     const source = `using namespace QPI;

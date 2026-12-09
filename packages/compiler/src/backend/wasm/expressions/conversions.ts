@@ -58,7 +58,7 @@ function methodDefinition(
     method: string,
     argumentCount?: number,
     given?: CallArguments,
-): { owner: string; resolved: ResolvedSourceMethod | null } | null {
+): { owner: string; resolved: ResolvedSourceMethod | null; split?: boolean } | null {
     // an owner spelled through a typedef (bit_4096 for a BitArray) is the class the alias names
     const ownerType = declaredOwner ? resolveAliasType(programAnalysis, programAnalysis.derefType(declaredOwner)) : null;
     const separator = ownerType?.kind === AstKind.NAME ? ownerType.name.lastIndexOf("::") : -1;
@@ -85,13 +85,19 @@ function methodDefinition(
         }
     }
     // asked about a call whose arguments are in hand, the body is the one the call itself runs.
-    const choose = given && ((candidates: ResolvedSourceMethod[]) => chooseMethod(programAnalysis, `${owner}::${method}`, candidates, given.types(), given.explicit));
-    return { owner, resolved: programAnalysis.resolveSourceMethodDefinition(owner, ownerArguments, method, argumentCount, choose) };
+    // asked with no arguments to rank by, bodies that return different types give no one answer.
+    let split = false;
+    const choose = (candidates: ResolvedSourceMethod[]) => {
+        if (given) return chooseMethod(programAnalysis, `${owner}::${method}`, candidates, given.types(), given.explicit);
+        split = new Set(candidates.map((candidate) => programAnalysis.typeKey(programAnalysis.derefType(candidate.definition.returnType)))).size > 1;
+        return candidates[0];
+    };
+    return { owner, resolved: programAnalysis.resolveSourceMethodDefinition(owner, ownerArguments, method, argumentCount, choose), split };
 }
 // the declared return type of `ownerType::method`, wherever the owner came from: an object, the enclosing class, or a bound template parameter.
 export function methodReturnType(programAnalysis: ProgramAnalysis, declaredOwner: TypeSpec | null | undefined, method: string, argumentCount?: number, given?: CallArguments): TypeSpec | null {
     const found = methodDefinition(programAnalysis, declaredOwner, method, argumentCount, given);
-    if (!found) return null;
+    if (!found || found.split) return null;
     if (found.resolved) return programAnalysis.substInBindings(programAnalysis.derefType(found.resolved.definition.returnType), found.resolved.ownerBindings);
     // a method defined out of line, or bound by the host, still declares its return type in the class or one of its bases
     for (const name of programAnalysis.methodOwnerNames(found.owner)) {
@@ -527,12 +533,12 @@ function ownParameterReturn(
     return deduced && deduced.width <= 8 ? deduced : null;
 }
 // what `ownerType::method(...)` gives this call.
-function methodCallInfo(context: FunctionEmissionContext, ownerType: TypeSpec | null | undefined, method: string, expression: Expression, ranked = false): ScalarInfo | null {
+function methodCallInfo(context: FunctionEmissionContext, ownerType: TypeSpec | null | undefined, method: string, expression: Expression): ScalarInfo | null {
     if (expression.kind !== AstKind.CALL && expression.kind !== AstKind.TEMPLATE_CALL) return null;
     const programAnalysis = context.programAnalysis;
     const argumentCount = expression.callArguments?.length;
-    // a call on an object or to a sibling is ranked by its arguments, as its call path ranks it; a static call still goes by count.
-    const given = ranked ? argumentsOf(context, expression) : undefined;
+    // the call is ranked by its arguments, as its call path ranks it.
+    const given = argumentsOf(context, expression);
     const resolved = methodDefinition(programAnalysis, ownerType, method, argumentCount, given)?.resolved;
     const own = resolved ? ownParameterReturn(context, resolved.definition, resolved.ownerBindings, expression) : undefined;
     return own !== undefined ? own : declaredScalar(programAnalysis, methodReturnType(programAnalysis, ownerType, method, argumentCount, given));
@@ -542,7 +548,7 @@ function contextCallInfo(context: FunctionEmissionContext, expression: Expressio
     if (expression.kind !== AstKind.CALL && expression.kind !== AstKind.TEMPLATE_CALL) return null;
     if (expression.callee.kind === AstKind.MEMBER_ACCESS) {
         const objectType = context.lowering.inspectExpressionAddress(context, expression.callee.object)?.type;
-        return methodCallInfo(context, objectType, expression.callee.member, expression, true);
+        return methodCallInfo(context, objectType, expression.callee.member, expression);
     }
     if (expression.callee.kind !== AstKind.IDENTIFIER) return null;
     const nm = expression.callee.name;
@@ -566,7 +572,7 @@ function contextCallInfo(context: FunctionEmissionContext, expression: Expressio
     if (context.thisType) {
         const ownName = context.thisType.kind === AstKind.NAME || context.thisType.kind === AstKind.TEMPLATE_INSTANCE ? context.thisType.name : null;
         const owner = qualifier === null || qualifier === ownName ? context.thisType : context.thisBind?.types.get(qualifier);
-        const sibling = methodCallInfo(context, owner, method, expression, owner === context.thisType);
+        const sibling = methodCallInfo(context, owner, method, expression);
         if (sibling) return sibling;
     }
     const set = programAnalysis.helperOverloads.get(nm);
