@@ -30,6 +30,9 @@ const FEATURE_TEXT: Record<UnsupportedFeature, FeatureText> = {
     [UnsupportedFeature.OVERLOAD_CHOICE]: {
         noun: "choice between the overloads of",
     },
+    [UnsupportedFeature.SHARED_STRUCT_NAME]: {
+        noun: "functions in the scope of a second struct named",
+    },
 };
 
 const CLANG_REMEDY = "the TypeScript compiler does not implement this yet; build this contract with clang";

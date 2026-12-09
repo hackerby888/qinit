@@ -501,12 +501,9 @@ export function resolveInParentStruct(context: FunctionEmissionContext, type: Ty
         return structDeclaration ? { kind: AstKind.INLINE_STRUCT, struct: structDeclaration } : null;
     };
     // a struct the index knows under its owner's name keeps that name, so a method called on the field is found as on any other object.
-    // ponytail: a struct that shares its bare name with another keeps its declaration, because method lookup by name finds the other; goes when a name carries its scope to the method tables.
     const named = (struct: StructDecl): TypeSpec => {
-        const bindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
         const qualified = parent.type?.kind === AstKind.NAME && struct.name ? `${parent.type.name}::${struct.name}` : null;
-        const known = qualified && context.programAnalysis.structByName(qualified, bindings) === struct && context.programAnalysis.structByName(struct.name, bindings) === struct;
-        return known ? { kind: AstKind.NAME, name: qualified } : { kind: AstKind.INLINE_STRUCT, struct };
+        return qualified && context.programAnalysis.structByName(qualified, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS) === struct ? { kind: AstKind.NAME, name: qualified } : { kind: AstKind.INLINE_STRUCT, struct };
     };
     if (type.kind === AstKind.INLINE_STRUCT) return named(type.struct);
     if (type.kind === AstKind.NAME) {

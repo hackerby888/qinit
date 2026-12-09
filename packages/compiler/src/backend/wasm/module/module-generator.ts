@@ -1,6 +1,7 @@
 import "../functions/function-lowering-services";
 import type { Declaration, StructDecl } from "../../../ast";
 import type { SemanticAnalyzer } from "../../../semantics/semantic-analysis";
+import { refuseSharedNames } from "../../../semantics/struct-index";
 import { emitModule, type ModuleSpecification } from "../framework";
 import { emitFunction, emitHelperFunction } from "../functions/function-emitter";
 import type { ContractIdl } from "@qinit/proto/contract-idl";
@@ -42,6 +43,7 @@ export function generateWasmModule(request: ModuleGenerationRequest): string {
     });
 
     validateCheatCalls(prepared);
+    if (prepared.contract) refuseSharedNames(prepared.programAnalysis, prepared.contract);
 
     const { programAnalysis, contract, stateLayout, layouts, registrations, callables, systemProcedureIndex, contextLayout, lhostAbi } = prepared;
     if (request.metadataOutput) {

@@ -450,6 +450,7 @@ export enum UnsupportedFeature {
     CLASS_TO_SCALAR_CONVERSION = "class_to_scalar_conversion",
     AUTO_DEDUCTION = "auto_deduction",
     OVERLOAD_CHOICE = "overload_choice",
+    SHARED_STRUCT_NAME = "shared_struct_name",
 }
 
 export enum QpiHeaderSignaturePart {

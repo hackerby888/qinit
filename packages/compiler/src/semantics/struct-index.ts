@@ -2,7 +2,7 @@ import { AstKind, BareNamePolicy, UnsupportedFeature } from "../shared/enums";
 import { EMPTY_TEMPLATE_BINDINGS, TemplateBindings } from "./types";
 import type { TypeSpec, Declaration, StructDecl, FunctionDecl, FunctionTemplateDecl, VariableDecl } from "../ast";
 import type { ProgramAnalysis } from "./program-analysis";
-import { raiseUnsupported } from "./unsupported";
+import { raiseUnsupported, unsupportedError } from "./unsupported";
 import { followScopedTypedef, keepMethodBody, registerScoped } from "./declaration-index";
 
 export function collectNested(programAnalysis: ProgramAnalysis, contract: StructDecl): void {
@@ -61,6 +61,25 @@ export function collectNested(programAnalysis: ProgramAnalysis, contract: Struct
             // Register contract-level function templates as source helpers.
             programAnalysis.registerLibFnTemplate((member as FunctionTemplateDecl).name, member as FunctionTemplateDecl);
         }
+    }
+}
+
+// a function of this struct or of a struct inside it.
+function holdsFunction(struct: StructDecl): boolean {
+    return struct.members.some((member) => member.kind === AstKind.FUNCTION || member.kind === AstKind.FUNCTION_TEMPLATE || (member.kind === AstKind.STRUCT && holdsFunction(member as StructDecl)));
+}
+
+/** Two structs of one bare name are told apart by declaration for their fields, but this backend reads a name in a function without its scope: the struct the bare name does not find is refused when a function in its owner could name it. */
+export function refuseSharedNames(programAnalysis: ProgramAnalysis, owner: StructDecl): void {
+    for (const member of owner.members) {
+        if (member.kind !== AstKind.STRUCT || (member as StructDecl).hasBody === false) continue;
+
+        const struct = member as StructDecl;
+        const found = programAnalysis.structByName(struct.name, EMPTY_TEMPLATE_BINDINGS);
+
+        if (found && found !== struct && holdsFunction(owner)) throw unsupportedError(UnsupportedFeature.SHARED_STRUCT_NAME, struct.span, struct.name);
+
+        refuseSharedNames(programAnalysis, struct);
     }
 }
 
@@ -206,6 +225,9 @@ export function structByName(programAnalysis: ProgramAnalysis, name: string, tem
     if (hit) return hit;
     const index = name.lastIndexOf("::");
     if (index >= 0) {
+        // an owner's name leads to its own struct of that name before a bare name is tried, which may be another struct's.
+        const walked = programAnalysis.qualifiedNestedType(name, templateBindings);
+        if (walked?.kind === AstKind.INLINE_STRUCT) return walked.struct;
         const unqualifiedName = name.slice(index + 2);
         return templateBindings.structs.get(unqualifiedName) ?? contractNested?.get(unqualifiedName) ?? programAnalysis.globalStructs.get(unqualifiedName);
     }
