@@ -447,6 +447,12 @@ export class ProgramAnalysis {
     bindContainer(name: string, callArguments: TypeSpec[], templateBindings: TemplateBindings = EMPTY_TEMPLATE_BINDINGS): TemplateBindings {
         return templateResolver.bindContainer(this, name, callArguments, templateBindings);
     }
+    sameType(one: TypeSpec, other: TypeSpec, templateBindings: TemplateBindings = EMPTY_TEMPLATE_BINDINGS): boolean {
+        return templateResolver.sameType(this, one, other, templateBindings);
+    }
+    bindsAsClass(from: TypeSpec, to: TypeSpec, templateBindings: TemplateBindings = EMPTY_TEMPLATE_BINDINGS): boolean {
+        return templateResolver.bindsAsClass(this, from, to, templateBindings);
+    }
     // Evaluate the container's static constexpr members (e.g. _nEncodedFlags = L>32?32:L) under bindings.
     staticConstsOf(name: string, templateBindings: TemplateBindings): Map<string, bigint> {
         return templateResolver.staticConstsOf(this, name, templateBindings);

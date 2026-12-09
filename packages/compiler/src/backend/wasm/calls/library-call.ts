@@ -29,7 +29,6 @@ export function helperCallOps(
                     context.programAnalysis.sizeOfType(parameter.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS),
                     parameter.type,
                     parameter.readOnlyRef === true,
-                    true,
                     spills,
                 );
             }
@@ -104,6 +103,7 @@ export function lookupHelper(
     } else info = sourceKeys.map((key) => context.programAnalysis.helpers.get(key)).find((candidate) => candidate !== undefined);
     // a member of the contract hides every function of its name outside it, so only a name with no member overloads looks further.
     if (!info && !set?.length) {
+        let unfit = false;
         for (const sourceKey of sourceKeys) {
             const defs = context.programAnalysis.libFnOverloads.get(sourceKey);
             if (!defs?.length) continue;
@@ -112,7 +112,10 @@ export function lookupHelper(
                 .filter((candidate): candidate is CompiledHelperMetadata => candidate !== null);
             if (compiled.length) info = pickHelperOverload(context, compiled, expression.callArguments, { name, span: expression.span });
             if (info) break;
+            unfit ||= compiled.length > 1;
         }
+        // several functions of the name and none takes the call: the first one written is not the answer.
+        if (unfit && !info && !templates.some((definition) => takesArgumentCount(definition, expression.callArguments.length))) throw new Error(`no overload of '${name}' takes these arguments`);
     }
     if (!info && !set?.length && !MATH_INTRINSIC_NAMES.has(base)) {
         for (const sourceKey of sourceKeys) {

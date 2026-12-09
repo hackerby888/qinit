@@ -1,4 +1,5 @@
 import { AstKind } from "../shared/enums";
+import { SCALAR_SIZE, SIGNED_SCALARS } from "../shared/scalar-sizes";
 import { ClassTemplate, StructLayout, EMPTY_TEMPLATE_BINDINGS, TemplateBindings } from "./types";
 import type { TypeSpec, Declaration, StructDecl, VariableDecl } from "../ast";
 import type { ProgramAnalysis } from "./program-analysis";
@@ -349,4 +350,81 @@ export function staticConstsOf(programAnalysis: ProgramAnalysis, name: string, t
         }
     }
     return out;
+}
+
+/** The struct a type names, whether it is carried inline or looked up by its name. */
+function declaredStruct(programAnalysis: ProgramAnalysis, type: TypeSpec, templateBindings: TemplateBindings): StructDecl | undefined {
+    if (type.kind === AstKind.INLINE_STRUCT) return type.struct;
+
+    return type.kind === AstKind.NAME ? programAnalysis.structByName(type.name, templateBindings) : undefined;
+}
+
+/** The two types' bound template parameters, pairwise, when both are instances of one class template. */
+function boundPairs(programAnalysis: ProgramAnalysis, left: TypeSpec, right: TypeSpec, templateBindings: TemplateBindings): Array<{ types?: [TypeSpec | undefined, TypeSpec | undefined]; values?: [bigint | number | undefined, bigint | number | undefined] }> | null {
+    if (left.kind !== AstKind.TEMPLATE_INSTANCE || right.kind !== AstKind.TEMPLATE_INSTANCE) return null;
+
+    const declaration = programAnalysis.templateByName(left.name);
+
+    if (!declaration || declaration !== programAnalysis.templateByName(right.name)) return null;
+
+    const leftBound = programAnalysis.bindContainer(left.name, left.callArguments, templateBindings);
+    const rightBound = programAnalysis.bindContainer(right.name, right.callArguments, templateBindings);
+
+    return declaration.params.map((parameter) => (parameter.kind === AstKind.TYPE ? { types: [leftBound.types.get(parameter.name), rightBound.types.get(parameter.name)] } : { values: [leftBound.values.get(parameter.name), rightBound.values.get(parameter.name)] }));
+}
+
+/** Whether two types are one type, however each is spelled: through an alias, a namespace, a constant for a number, or a defaulted template argument. */
+export function sameType(programAnalysis: ProgramAnalysis, one: TypeSpec, other: TypeSpec, templateBindings: TemplateBindings = EMPTY_TEMPLATE_BINDINGS): boolean {
+    const left = programAnalysis.resolveType(programAnalysis.derefType(one), templateBindings);
+    const right = programAnalysis.resolveType(programAnalysis.derefType(other), templateBindings);
+
+    if (programAnalysis.typeKey(left) === programAnalysis.typeKey(right)) return true;
+
+    const declared = declaredStruct(programAnalysis, left, templateBindings);
+
+    // ponytail: a bare name finds one of the nested structs that share it (`Order` in four outputs), so two structs of one name count as one; compare declarations once a name carries its scope.
+    if (declared) return declared.name === declaredStruct(programAnalysis, right, templateBindings)?.name;
+
+    const pairs = boundPairs(programAnalysis, left, right, templateBindings);
+
+    return !!pairs && pairs.every(({ types, values }) => (types ? !!types[0] && !!types[1] && sameType(programAnalysis, types[0], types[1], templateBindings) : values![0] !== undefined && values![0] === values![1]));
+}
+
+/** Whether two types are certainly two: two struct declarations, two class templates, one template bound differently, or scalars of another width or sign. Where that cannot be told they are not called different, so nothing valid is refused. */
+export function differentTypes(programAnalysis: ProgramAnalysis, one: TypeSpec, other: TypeSpec, templateBindings: TemplateBindings = EMPTY_TEMPLATE_BINDINGS): boolean {
+    const left = programAnalysis.resolveType(programAnalysis.derefType(one), templateBindings);
+    const right = programAnalysis.resolveType(programAnalysis.derefType(other), templateBindings);
+
+    if (programAnalysis.typeKey(left) === programAnalysis.typeKey(right)) return false;
+
+    const leftStruct = declaredStruct(programAnalysis, left, templateBindings);
+    const rightStruct = declaredStruct(programAnalysis, right, templateBindings);
+    const leftTemplate = left.kind === AstKind.TEMPLATE_INSTANCE ? programAnalysis.templateByName(left.name) : undefined;
+    const rightTemplate = right.kind === AstKind.TEMPLATE_INSTANCE ? programAnalysis.templateByName(right.name) : undefined;
+
+    if (leftStruct && rightStruct) return leftStruct.name !== rightStruct.name;
+    if ((leftStruct && rightTemplate) || (leftTemplate && rightStruct)) return true;
+    if (leftTemplate && rightTemplate && leftTemplate !== rightTemplate) return true;
+
+    const pairs = boundPairs(programAnalysis, left, right, templateBindings);
+
+    if (pairs) return pairs.some(({ types, values }) => (types ? !!types[0] && !!types[1] && differentTypes(programAnalysis, types[0], types[1], templateBindings) : values![0] !== undefined && values![1] !== undefined && values![0] !== values![1]));
+
+    const leftScalar = programAnalysis.scalarStorageType(left);
+    const rightScalar = programAnalysis.scalarStorageType(right);
+
+    return leftScalar.kind === AstKind.NAME && rightScalar.kind === AstKind.NAME && SCALAR_SIZE[leftScalar.name] !== undefined && SCALAR_SIZE[rightScalar.name] !== undefined && (SCALAR_SIZE[leftScalar.name] !== SCALAR_SIZE[rightScalar.name] || SIGNED_SCALARS.has(leftScalar.name) !== SIGNED_SCALARS.has(rightScalar.name));
+}
+
+/** Whether a value of one class binds to a parameter of another with no constructor involved: it is that class, or derives from it. */
+export function bindsAsClass(programAnalysis: ProgramAnalysis, from: TypeSpec, to: TypeSpec, templateBindings: TemplateBindings = EMPTY_TEMPLATE_BINDINGS): boolean {
+    if (!differentTypes(programAnalysis, from, to, templateBindings)) return true;
+
+    // a base is asked as the type it is in this class: `Holder<uint8>` is no base of a struct that derives from `Holder<uint64>`.
+    const resolved = programAnalysis.resolveType(programAnalysis.derefType(from), templateBindings);
+    const callArguments = resolved.kind === AstKind.TEMPLATE_INSTANCE ? resolved.callArguments : [];
+    const declaration = resolved.kind === AstKind.TEMPLATE_INSTANCE ? programAnalysis.instantiateTemplate(resolved.name, callArguments, EMPTY_TEMPLATE_BINDINGS)?.templateDeclaration : declaredStruct(programAnalysis, resolved, templateBindings);
+    const own = resolved.kind === AstKind.TEMPLATE_INSTANCE ? programAnalysis.bindContainer(resolved.name, callArguments, templateBindings) : templateBindings;
+
+    return (declaration?.bases ?? []).some((base) => bindsAsClass(programAnalysis, programAnalysis.resolveType(programAnalysis.substInBindings(base, own), own), to, templateBindings));
 }

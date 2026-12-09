@@ -167,8 +167,18 @@ export function checkGlobalVariable(validator: Validator, variableDeclaration: V
     );
 }
 
+function noteStruct(validator: Validator, structDeclaration: StructDecl): void {
+    const name = structDeclaration.name!;
+
+    validator.aggregateNames.add(name);
+    const methods = (structDeclaration.members ?? []).filter((member) => member.kind === AstKind.FUNCTION);
+
+    if (structDeclaration.bases?.length || methods.some((member) => member.name.startsWith("operator "))) validator.givenAsAnother.add(name);
+    if (methods.some((member) => member.name === name)) validator.builtFromAnother.add(name);
+}
+
 export function checkStruct(validator: Validator, structDeclaration: StructDecl): void {
-    if (structDeclaration.name) validator.aggregateNames.add(structDeclaration.name);
+    if (structDeclaration.name) noteStruct(validator, structDeclaration);
     if (structDeclaration.hasBody === false) return;
     if (structDeclaration.name)
         validator.aggregateFieldCount.set(
@@ -289,7 +299,7 @@ export function checkStruct(validator: Validator, structDeclaration: StructDecl)
             }
         }
         if (member.kind === AstKind.STRUCT) {
-            if (member.name) validator.aggregateNames.add(member.name);
+            if (member.name) noteStruct(validator, member);
             const nestedUses: { name: string; span?: Span }[] = [];
             gatherFieldUses(member.members, nestedUses);
             flagHiddenTypeUses(nestedUses, member.span);

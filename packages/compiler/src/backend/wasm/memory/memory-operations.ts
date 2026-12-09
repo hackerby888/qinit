@@ -2,7 +2,7 @@ import { AstKind, WatNodeType } from "../../../shared/enums";
 import { SCALAR_SIZE } from "../abi/tables";
 import { SIGNED_SCALARS } from "../../../shared/scalar-sizes";
 import { ProgramAnalysis } from "../../../semantics/program-analysis";
-import { FunctionEmissionContext } from "../types";
+import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression } from "../../../ast";
 import * as watIr from "../wat-ir";
 import { spillForMutableReference, type ReferenceSpills, constReferenceTarget } from "./reference-arguments";
@@ -35,47 +35,57 @@ export function allocateScratchSlotNode(context: FunctionEmissionContext, size: 
 export function allocateScratchSlot(context: FunctionEmissionContext, size: number): string {
     return watIr.serializeWatNode(allocateScratchSlotNode(context, size));
 }
+// The address of an argument for a class parameter. A value of that class, or of one derived from it, is passed where it stands;
+// any other value reaches the parameter as C++ converts an argument: through one constructor of the class, or a conversion function of its own.
+function classArgumentAddress(context: FunctionEmissionContext, expression: Expression, size: number, type: TypeSpec): string {
+    const { programAnalysis, lowering } = context;
+    const bindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
+    const built = (callArguments: Expression[]): string => {
+        const slot = allocateScratchSlot(context, size);
+        if (!lowering.emitConstruct(context, slot, type, callArguments)) throw new Error("aggregate argument initializer could not be constructed");
+        return slot;
+    };
+
+    if (expression.kind === AstKind.INITIALIZER_LIST) return built(expression.expressions);
+
+    const given = lowering.deduceMethodArgumentType(context, expression);
+    const isClass = !!given && programAnalysis.isAggregateType(given);
+
+    // an argument nothing can type is passed where it stands, as it was.
+    if (!given || (isClass && programAnalysis.bindsAsClass(given, type, bindings))) {
+        const address = lowering.emitAddress(context, expression);
+        if (!address) throw new Error(`an argument for '${programAnalysis.typeKey(type)}' has no address to pass`);
+        return address;
+    }
+
+    const conversion = isClass ? lowering.conversionFunction(programAnalysis, given, type, bindings) : null;
+    const constructed = lowering.constructorTakes(programAnalysis, type, given, bindings);
+
+    if (conversion && constructed) throw new Error(`ambiguous conversion from '${programAnalysis.typeKey(given)}' to '${programAnalysis.typeKey(type)}'`);
+    if (conversion) return classArgumentAddress(context, { kind: AstKind.CALL, span: expression.span, callArguments: [], callee: { kind: AstKind.MEMBER_ACCESS, span: expression.span, object: expression, member: conversion, arrow: false } }, size, type);
+    if (constructed) return built([expression]);
+    throw new Error(`no conversion from '${programAnalysis.typeKey(given)}' to '${programAnalysis.typeKey(type)}'`);
+}
 // Address of an argument: use an existing lvalue directly, or materialize a temporary matching the declaration's concrete parameter type.
-export function argAddr(
-    context: FunctionEmissionContext,
-    expression: Expression,
-    size: number,
-    type?: TypeSpec,
-    copyConstScalar = false,
-    convertScalarToAggregate = false,
-    spills?: ReferenceSpills,
-): string {
-    const targetAggregate = !!type && context.programAnalysis.isAggregateType(type);
+export function argAddr(context: FunctionEmissionContext, expression: Expression, size: number, type?: TypeSpec, copyConstScalar = false, spills?: ReferenceSpills): string {
+    if (type && context.programAnalysis.isAggregateType(type)) return classArgumentAddress(context, expression, size, type);
     // a mutable reference to a scalar local is asked first: emitAddress would answer with a member of the same name, and a plain copy would lose the callee's write.
-    if (type && !targetAggregate && !copyConstScalar) {
+    if (type && !copyConstScalar) {
         const spilled = spillForMutableReference(context, expression, spills ?? new Map());
         if (spilled && !spills) throw new Error("a scalar local is passed by mutable reference on a call path that cannot read it back");
         if (spilled) return spilled;
     }
-    if (type && !targetAggregate && copyConstScalar) {
+    if (type && copyConstScalar) {
         const named = constReferenceTarget(context, expression, type, spills);
         if (named) return named;
     }
-    const source = convertScalarToAggregate ? context.lowering.resolveExpressionAddress(context, expression) : null;
-    const sourceAggregate =
-        (!!source && isAggregate(context, source.type, source.size)) ||
-        (expression.kind === AstKind.CONSTRUCT && context.programAnalysis.isAggregateType(expression.type)) ||
-        context.lowering.isU128Expr(context, expression);
-    const convertToAggregate = convertScalarToAggregate && targetAggregate && !sourceAggregate;
-    const copyValue = copyConstScalar && !!type && !targetAggregate;
-    if (!copyValue && !convertToAggregate) {
+    if (!copyConstScalar || !type) {
         const emittedAddress = context.lowering.emitAddress(context, expression);
         if (emittedAddress) return emittedAddress;
     }
     const scratchAddress = allocateScratchSlot(context, size);
-    if (type && (convertToAggregate || expression.kind === AstKind.INITIALIZER_LIST || expression.kind === AstKind.CONSTRUCT)) {
-        const callArguments =
-            expression.kind === AstKind.INITIALIZER_LIST
-                ? expression.expressions
-                : expression.kind === AstKind.CONSTRUCT
-                  ? expression.callArguments
-                  : [expression];
-        if (!context.lowering.emitConstruct(context, scratchAddress, type, callArguments)) {
+    if (type && (expression.kind === AstKind.INITIALIZER_LIST || expression.kind === AstKind.CONSTRUCT)) {
+        if (!context.lowering.emitConstruct(context, scratchAddress, type, expression.kind === AstKind.INITIALIZER_LIST ? expression.expressions : expression.callArguments)) {
             throw new Error("aggregate argument initializer could not be constructed");
         }
         return scratchAddress;

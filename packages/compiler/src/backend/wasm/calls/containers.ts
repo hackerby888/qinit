@@ -9,6 +9,7 @@ import { firstInfidelitySince } from "../../../semantics/analysis-diagnostics";
 import type { TypeSpec, Expression, FunctionTemplateDecl, ParamDecl } from "../../../ast";
 import * as watIr from "../wat-ir";
 import { chooseMethod } from "./overload-ranking";
+import { methodReturnType } from "../expressions/conversions";
 import { parsedAggregateLayout } from "./qpi";
 import { aheadOfExpression, callThenWriteBacks, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
 // Compiling instantiated container methods from the real qpi.h bodies: references and aggregates pass by address (i32), scalars by value (i64).
@@ -249,12 +250,22 @@ export function deduceMethodArgumentType(context: FunctionEmissionContext, argum
         const type: TypeSpec = { kind: AstKind.NAME, name: argument.callee.name };
         if (context.programAnalysis.isAggregateType(type)) return type;
     }
+    // `Owner::method(...)` hands back what the static method declares: `id::zero()` is an id.
+    if (argument.kind === AstKind.CALL && argument.callee.kind === AstKind.IDENTIFIER && argument.callee.name.includes("::")) {
+        const scope = argument.callee.name.lastIndexOf("::");
+        const qualifier = argument.callee.name.slice(0, scope);
+        const returned = methodReturnType(context.programAnalysis, context.thisBind?.types.get(qualifier) ?? { kind: AstKind.NAME, name: qualifier }, argument.callee.name.slice(scope + 2), argument.callArguments.length);
+        if (returned) return context.programAnalysis.derefType(returned);
+    }
     // A call's declared return type is authoritative and has no width ceiling, where scalarTypeInfo
     // discards anything wider than 8 bytes and would leave `uint128` or `id` deducing nothing.
     if (argument.kind === AstKind.CALL) {
         const helper = context.lowering.lookupHelper(context, argument);
         if (helper?.retType) return context.programAnalysis.derefType(helper.retType);
     }
+    // a class value with no address yet (`a + b` through an overloaded operator, a cast, an arm of `?:`) is typed from its shape, ahead of the scalar rules that would call it a number.
+    const operand = context.lowering.classOperandType(context, argument);
+    if (operand) return operand;
     const scalar = context.lowering.scalarTypeInfo(context, argument);
     const name = scalar ? SCALAR_TYPE_BY_SHAPE[`${scalar.width}${scalar.unsigned ? "u" : "s"}`] : undefined;
     return name ? { kind: AstKind.NAME, name } : null;
@@ -313,47 +324,7 @@ export function callCompiled(
         ) {
             return "(i32.const 0)";
         }
-        if (context.programAnalysis.isAggregateType(paramType)) {
-            if (callArgument.kind === AstKind.INITIALIZER_LIST) {
-                return context.lowering.argAddr(
-                    context,
-                    callArgument,
-                    context.programAnalysis.sizeOfType(paramType, bind),
-                    paramType,
-                    methodParameter.readOnlyRef === true,
-                );
-            }
-            const direct = context.lowering.emitAddress(context, callArgument);
-            if (direct) return direct;
-            // An argument with no address converts through the parameter class's one-argument constructor; a class declaring none has no conversion in C++.
-            const resolvedParam = context.programAnalysis.resolveType(paramType, bind);
-            const paramOwner = resolvedParam.kind === AstKind.NAME || resolvedParam.kind === AstKind.TEMPLATE_INSTANCE ? resolvedParam.name : null;
-            const singleArgument = paramOwner ? context.programAnalysis.templateMethods.get(paramOwner)?.get(`${paramOwner}/1`) : undefined;
-            // A copy constructor takes one argument too and converts nothing: feeding it a scalar would send the same argument back for its own `const T&`.
-            const convertsFromScalar =
-                !!singleArgument &&
-                !context.programAnalysis.isAggregateType(context.programAnalysis.derefType(singleArgument.functionParameters?.[0]?.type ?? paramType));
-            if (convertsFromScalar) {
-                return context.lowering.argAddr(
-                    context,
-                    callArgument,
-                    context.programAnalysis.sizeOfType(paramType, bind),
-                    paramType,
-                    methodParameter.readOnlyRef === true,
-                    true,
-                );
-            }
-            throw new Error(`${type.name}::${method} aggregate argument ${methodParameterIndex + 1} is not addressable`);
-        }
-        return context.lowering.argAddr(
-            context,
-            callArgument,
-            context.programAnalysis.sizeOfType(paramType, bind),
-            paramType,
-            methodParameter.readOnlyRef === true,
-            false,
-            spills,
-        );
+        return context.lowering.argAddr(context, callArgument, context.programAnalysis.sizeOfType(paramType, bind), paramType, methodParameter.readOnlyRef === true, spills);
     });
     // a returned reference to a scalar could point into a slot, which is read back and done with once the call ends; one to a struct cannot.
     if (spills.size && cm.retKind === WatNodeType.I32 && !(cm.retType && context.programAnalysis.isAggregateType(cm.retType))) {

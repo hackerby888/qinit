@@ -120,8 +120,11 @@ export function checkExpression(
                     for (let index = 0; index < Math.min(expression.callArguments.length, sig.declaration.params.length); index++) {
                         const paramType = sig.declaration.params[index].type;
                         const argType = validator.inferSimpleType(expression.callArguments[index]);
+                        // a struct with a base or a conversion function may be given for another class, and a struct with a constructor may be built from the argument: the compiler settles those.
+                        const settledLater = !!argType && (validator.givenAsAnother.has(typeKey(unwrapType(argType))) || validator.builtFromAnother.has(typeKey(unwrapType(paramType))));
                         if (
                             argType &&
+                            !settledLater &&
                             validator.isAggregateType(paramType) &&
                             validator.isAggregateType(argType) &&
                             validator.canonTypeKey(paramType) !== validator.canonTypeKey(argType)

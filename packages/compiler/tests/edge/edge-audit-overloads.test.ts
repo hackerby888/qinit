@@ -4,7 +4,7 @@ import { initK12 } from "@qinit/core";
 import { DiagnosticSeverity } from "../../src/shared/enums";
 import { toolchainTest, wasiToolchain } from "../support/container-toolchains";
 import { edgeCompiler, edgeProbe } from "../support/edge-compile";
-import { clangState } from "../support/parity-runner";
+import { clangBuilds, clangState } from "../support/parity-runner";
 import { HAS_CORE } from "../../../../test-utils/paths";
 
 const NAME = "OverEdge";
@@ -32,6 +32,33 @@ const PAIR = "struct Pair { uint64 first; uint64 second; };";
 const OTHER = "struct Other { uint64 first; uint64 second; };";
 const MORE = "struct More : public Pair { uint64 third; };";
 const SMALL_AND_BIG = "uint8 small = 1; uint64 big = 1;";
+const WIDE = "struct Wide { uint64 kept; Wide(uint64 a) { kept = a * 2; } };";
+const FROM_PAIR = "struct From { uint64 kept; From(const Pair& p) { kept = p.first * 3; } };";
+const TAKES_PAIR = "static uint64 take(const Pair& p) { return p.first + 100; }";
+const TAKES_ID = "static uint64 take(const id& who) { return who.u64._0 + 100; }";
+const BOX_OF_ID = "struct Box { uint64 kept; uint64 take(const id& who) const { return who.u64._0 + 100; } };";
+const TURN = "struct Turn { uint64 a; uint64 b; operator Pair() const { return { b, a }; } };";
+const BOX_OF_PAIR = "struct Box { uint64 kept; uint64 take(const Pair& p) const { return p.first + 100; } };";
+const MINE = "struct Mine { id issuer; uint64 assetName; operator Asset() const { return { issuer, assetName + 1 }; } };";
+const LOC = "struct Loc { uint64 pad; Mine currentAsset; };";
+const OUT = "struct Out { Array<Asset, 4> assets; uint64 count; };";
+const TAKES_WIDE = "static uint64 take(const uint128& w) { return w.high * 1000 + w.low; }";
+const TWO_WIDE = "uint128 a(1, 5); uint128 b(0, 3);";
+const TWO_WAYS = "struct Two { uint64 kept; Two(const Pair& p) { kept = p.first; } Two(uint64 a) { kept = a * 2; } };";
+const TWO_WAYS_BACK = "struct Two { uint64 kept; Two(uint64 a) { kept = a * 2; } Two(const Pair& p) { kept = p.first; } };";
+const TAKES_TWO = "static uint64 take(const Two& t) { return t.kept; }";
+const ONE_MINE = "Mine mine; mine.issuer = id(5, 0, 0, 0); mine.assetName = 7;";
+const HELD = "template <typename T> struct Holder { T kept; };";
+const WRAP = "template <typename T> struct Wrap : public Holder<T> { uint64 extra; };";
+const PICKS_NUMBER = "static uint64 pick(uint64 a) { return 1; }";
+const PICKS_ID = "static uint64 pick(const id& who) { return who.u64._0 + 100; }";
+const BOX_OF_EITHER = "struct Box { uint64 kept; uint64 pick(uint64 a) const { return 1; } uint64 pick(const id& who) const { return who.u64._0 + 100; } };";
+const TAKES_FROM = "static uint64 take(const From& f) { return f.kept; }";
+const BOX_OF_FROM = "struct Box { uint64 kept; uint64 take(const From& f) const { return f.kept; } };";
+const BOX_OF_ARRAY = "struct Box { uint64 kept; uint64 take(const Array<uint64, 4>& a) const { return a.get(0) + 100; } };";
+const SUM = "struct Sum { uint64 kept; Sum operator+(const Sum& other) const { Sum out; out.kept = kept + other.kept; return out; } };";
+const BOX_OF_SUM = "struct Box { uint64 kept; uint64 pick(uint64 a) const { return 1; } uint64 pick(const Sum& s) const { return s.kept + 100; } };";
+const TWO_SUMS = "Sum a; a.kept = 5; Sum b; b.kept = 6;";
 
 const HELPERS: Rows = {
     "by the number of arguments": [["static uint64 pick(uint64 a) { return a; }", "static uint64 pick(uint64 a, uint64 b) { return a + b * 10; }"], result("pick(1) + pick(1, 2) * 100"), 2101n],
@@ -234,12 +261,100 @@ const INSTANCE_BODIES: Rows = {
     "the same map with the general hash": [[], KEYED, 6n, [OWN_KEY]],
 };
 
+// a value reaches a class parameter as that class, as a base of its own, through one constructor of the class, or through a conversion function of its own.
+const CLASS_ARGUMENTS: Rows = {
+    "a number for a struct with a constructor from one": [[WIDE, "static uint64 take(const Wide& w) { return w.kept; }"], result("take(5)"), 10n],
+    "a local number for a struct with a constructor from one": [[WIDE, "static uint64 take(const Wide& w) { return w.kept; }"], `uint8 small = 5; ${result("take(small)")}`, 10n],
+    "an exact and a class argument against two promotions": [["static uint64 pick(uint8 a, const id& b) { return 2; }", "static uint64 pick(sint32 a, sint32 b) { return 1; }"], `uint8 small = 1; ${result("pick(small, small)")}`, 1n],
+    "a number for a uint128": [["static uint64 take(const uint128& w) { return w.low + 100; }"], result("take(5)"), 105n],
+    "a struct or a number, given a number": [[PAIR, "static uint64 pick(const Pair& a) { return 1; }", "static uint64 pick(uint64 a) { return 2; }"], result("pick(5)"), 2n],
+    "a struct with a constructor or one without, given a number": [[PAIR, WIDE, "static uint64 pick(const Pair& a) { return 1; }", "static uint64 pick(const Wide& a) { return 2; }"], result("pick(5)"), 2n],
+    "a derived struct for its base": [[PAIR, MORE, TAKES_PAIR], `More more; more.first = 5; more.second = 0; more.third = 0; ${result("take(more)")}`, 105n],
+    "a method, a number for a struct with a constructor": [[WIDE, "struct Box { uint64 kept; uint64 take(const Wide& w) const { return w.kept; } };"], `Box box; ${result("box.take(5)")}`, 10n],
+    "a method, a struct with a constructor or a wider number": [[WIDE, "struct Box { uint64 kept; uint64 take(const Wide& w) const { return 1; } uint64 take(uint64 a) const { return 2; } };"], `Box box; uint8 small = 5; ${result("box.take(small)")}`, 2n],
+    "a braced list for a struct": [[PAIR, "static uint64 take(const Pair& p) { return p.first + p.second * 10; }"], result("take({ 5, 6 })"), 65n],
+    "a struct with a constructor from a struct": [[PAIR, FROM_PAIR, TAKES_FROM], `Pair pair; pair.first = 5; pair.second = 0; ${result("take(pair)")}`, 15n],
+    "a constructor whose second parameter has a default": [["struct Two { uint64 kept; Two(uint64 a, uint64 b = 4) { kept = a + b; } };", "static uint64 take(const Two& t) { return t.kept; }"], result("take(5)"), 9n],
+    "a derived struct for a struct built from its base": [[PAIR, MORE, FROM_PAIR, TAKES_FROM], `More more; more.first = 5; more.second = 0; more.third = 0; ${result("take(more)")}`, 15n],
+    "the same struct by value and by reference": [[PAIR, "static uint64 byValue(Pair p) { return p.first + 100; }", "static uint64 byReference(const Pair& p) { return p.first; }"], `Pair pair; pair.first = 5; pair.second = 0; ${result("byValue(pair) + byReference(pair) * 1000")}`, 5105n],
+    "an id for an id, a null id constant": [[TAKES_ID], `id who = id(5, 0, 0, 0); ${result("take(who) + take(NULL_ID) * 1000")}`, 100105n],
+    "a uint128 expression for a uint128": [["static uint64 take(const uint128& w) { return w.low + 100; }"], `uint128 a(0, 5); uint128 b(0, 6); ${result("take(a + b)")}`, 111n],
+    "a method, a struct with a constructor from a struct": [[PAIR, FROM_PAIR, BOX_OF_FROM], `Box box; Pair pair; pair.first = 5; pair.second = 0; ${result("box.take(pair)")}`, 15n],
+    "a method, a derived struct for its base": [[PAIR, MORE, BOX_OF_PAIR], `Box box; More more; more.first = 5; more.second = 0; more.third = 0; ${result("box.take(more)")}`, 105n],
+    "a method, its own struct built in place": [[PAIR, BOX_OF_PAIR], `Box box; ${result("box.take(Pair{ 5, 6 })")}`, 105n],
+    "a method, a struct or a struct built from it": [[PAIR, OTHER, FROM_PAIR, "struct Box { uint64 kept; uint64 pick(const Other& o) const { return 1; } uint64 pick(const From& f) const { return f.kept; } };"], `Box box; Pair pair; pair.first = 5; pair.second = 0; ${result("box.pick(pair)")}`, 15n],
+    "a same-type alias for a struct": [[PAIR, "typedef Pair Twin;", BOX_OF_PAIR, "static uint64 take(const Pair& p) { return p.first; }"], `Box box; Twin twin; twin.first = 5; twin.second = 0; ${result("box.take(twin) + take(twin) * 1000")}`, 5105n],
+    "an array spelled with a constant": [["static constexpr uint64 CAP = 4;", "struct Box { uint64 kept; uint64 take(const Array<uint64, CAP>& a) const { return a.get(0) + 100; } };", "static uint64 take(const Array<uint64, CAP>& a) { return a.get(0); }"], `Box box; Array<uint64, 4> list; list.setAll(0); list.set(0, 5); ${result("box.take(list) + take(list) * 1000")}`, 5105n],
+    "a derived struct for the instance its base is": [["template <typename T> struct Holder { T kept; };", "struct More : public Holder<uint8> { uint64 extra; };", "struct Box { uint64 kept; uint64 take(const Holder<uint8>& h) const { return h.kept + 100; } };"], `Box box; More more; more.kept = 5; ${result("box.take(more)")}`, 105n],
+    "a mutable reference to a struct": [[PAIR, "struct Box { uint64 kept; void fill(Pair& p) { p.first = 9; } };"], `Box box; Pair pair; pair.first = 5; pair.second = 0; box.fill(pair); ${result("pair.first")}`, 9n],
+    "a method result of its own struct, passed on": [[PAIR, "struct Box { uint64 kept; Pair make() const { Pair p; p.first = 5; p.second = 0; return p; } uint64 take(const Pair& p) const { return p.first + 100; } };"], `Box box; ${result("box.take(box.make())")}`, 105n],
+    "a helper, the null id": [[TAKES_ID], result("take(NULL_ID)"), 100n],
+    "a helper, id::zero()": [[TAKES_ID], result("take(id::zero())"), 100n],
+    "a helper, an id built in place": [[TAKES_ID], result("take(id(5, 0, 0, 0))"), 105n],
+    "a helper, SELF": [[TAKES_ID], result("take(SELF) > 0 ? 1 : 0"), 1n],
+    "a helper, the invocator": [[TAKES_ID], result("take(qpi.invocator()) > 0 ? 1 : 0"), 1n],
+    "a method, the null id": [[BOX_OF_ID], `Box box; ${result("box.take(NULL_ID)")}`, 100n],
+    "a method, id::zero()": [[BOX_OF_ID], `Box box; ${result("box.take(id::zero())")}`, 100n],
+    "a method, an id built in place": [[BOX_OF_ID], `Box box; ${result("box.take(id(5, 0, 0, 0))")}`, 105n],
+    "a method, the invocator": [[BOX_OF_ID], `Box box; ${result("box.take(qpi.invocator()) > 0 ? 1 : 0")}`, 1n],
+    "a local id from the null id, passed on": [[TAKES_ID], `id who = NULL_ID; ${result("take(who)")}`, 100n],
+    "an id by value": [["static uint64 take(id who) { return who.u64._0 + 100; }"], result("take(NULL_ID) + take(id(5, 0, 0, 0)) * 1000"), 105100n],
+    "a container key, the null id": [[], `HashMap<id, uint64, 16> byId; byId.reset(); byId.set(NULL_ID, 7); uint64 out = 0; byId.get(NULL_ID, out); ${result("out")}`, 7n],
+    "an id compared with the null id in a helper": [["static uint64 same(const id& a, const id& b) { return a == b ? 1 : 0; }"], `id who = id(5, 0, 0, 0); ${result("same(who, NULL_ID) + same(NULL_ID, NULL_ID) * 10")}`, 10n],
+    "a struct with an id field built from the null id": [["struct Named { id who; uint64 count; };", "static uint64 take(const Named& n) { return n.who.u64._0 + n.count; }"], result("take({ NULL_ID, 5 })"), 5n],
+    "a method, a struct that converts by its own function": [[PAIR, TURN, BOX_OF_PAIR], `Box box; Turn turn; turn.a = 5; turn.b = 7; ${result("box.take(turn)")}`, 107n],
+    "a helper, a struct that converts by its own function": [[PAIR, TURN, TAKES_PAIR], `Turn turn; turn.a = 5; turn.b = 7; ${result("take(turn)")}`, 107n],
+    "a container, a struct that converts by its own function": [[PAIR, TURN], `Array<Pair, 4> list; Turn turn; turn.a = 5; turn.b = 7; list.set(1, turn); ${result("list.get(1).first * 10 + list.get(1).second")}`, 75n],
+    "overloads, one reached by a conversion function": [[PAIR, "struct Third { uint64 first; };", TURN, "struct Box { uint64 kept; uint64 pick(const Third& o) const { return 1; } uint64 pick(const Pair& p) const { return p.first + 100; } };"], `Box box; Turn turn; turn.a = 5; turn.b = 7; ${result("box.pick(turn)")}`, 107n],
+    "a by-value parameter, a conversion function": [[PAIR, TURN, "struct Box { uint64 kept; uint64 take(Pair p) const { return p.first + 100; } };"], `Box box; Turn turn; turn.a = 5; turn.b = 7; ${result("box.take(turn)")}`, 107n],
+    "its own struct after a conversion function is declared": [[PAIR, TURN, "struct Box { uint64 kept; uint64 same(const Turn& t) const { return t.a + 100; } };"], `Box box; Turn turn; turn.a = 5; turn.b = 7; ${result("box.same(turn)")}`, 105n],
+    "a sibling method, a conversion function": [[PAIR, TURN, "struct Box { uint64 kept; uint64 take(const Pair& p) const { return p.first + 100; } uint64 outer(const Turn& t) const { return take(t); } };"], `Box box; Turn turn; turn.a = 5; turn.b = 7; ${result("box.outer(turn)")}`, 107n],
+    "a field given to a field's array, through a conversion function": [[MINE, OUT, LOC], `Out out; out.count = 1; Loc loc; loc.currentAsset.issuer = id(5, 0, 0, 0); loc.currentAsset.assetName = 7; out.assets.set(out.count, loc.currentAsset); ${result("out.assets.get(1).assetName * 10 + out.assets.get(1).issuer.u64._0")}`, 85n],
+    "a hash map value through a conversion function": [[MINE, LOC], `HashMap<uint64, Asset, 16> held; held.reset(); Loc loc; loc.currentAsset.issuer = id(5, 0, 0, 0); loc.currentAsset.assetName = 7; held.set(3, loc.currentAsset); Asset got; held.get(3, got); ${result("got.assetName * 10 + got.issuer.u64._0")}`, 85n],
+    "a collection element through a conversion function": [[MINE, LOC], `Collection<Asset, 16> held; held.reset(); Loc loc; loc.currentAsset.issuer = id(5, 0, 0, 0); loc.currentAsset.assetName = 7; held.add(id(1, 0, 0, 0), loc.currentAsset, 0); ${result("held.element(0).assetName * 10 + held.element(0).issuer.u64._0")}`, 85n],
+    "two nested structs of one name, each for its own array": [["struct A { struct Order { uint64 first; }; Array<Order, 2> list; Order one; };", "struct B { struct Order { uint64 first; uint64 second; }; Array<Order, 2> list; Order one; };"], `A a; B b; a.one.first = 5; b.one.first = 6; b.one.second = 7; a.list.set(0, a.one); b.list.set(0, b.one); ${result("a.list.get(0).first * 100 + b.list.get(0).first * 10 + b.list.get(0).second")}`, 567n],
+    "a library struct by its namespace name": [["struct Box { uint64 kept; uint64 take(const QPI::Asset& a) const { return a.assetName + 100; } };"], `Box box; Asset asset; asset.issuer = id(5, 0, 0, 0); asset.assetName = 7; ${result("box.take(asset)")}`, 107n],
+    "a helper, an operator result beside a number overload": [[SUM, "static uint64 pick(uint64 a) { return 1; }", "static uint64 pick(const Sum& s) { return s.kept + 100; }"], `${TWO_SUMS} ${result("pick(a + b)")}`, 111n],
+    "a method, an operator result beside a number overload": [[SUM, BOX_OF_SUM], `Box box; ${TWO_SUMS} ${result("box.pick(a + b)")}`, 111n],
+    "a method, an operator result in brackets": [[SUM, BOX_OF_SUM], `Box box; ${TWO_SUMS} ${result("box.pick((a + b))")}`, 111n],
+    "a method, one of two objects": [[SUM, BOX_OF_SUM], `Box box; uint64 flag = 1; ${TWO_SUMS} ${result("box.pick(flag ? a : b)")}`, 105n],
+    "a helper, one overload, an operator result": [[SUM, "static uint64 pick(const Sum& s) { return s.kept + 100; }"], `${TWO_SUMS} ${result("pick(a + b)")}`, 111n],
+    "a method, a number sum beside a class overload": [[SUM, BOX_OF_SUM], `Box box; uint64 one = 5; uint64 two = 6; ${result("box.pick(one + two)")}`, 1n],
+    "a sibling, an operator result": [[SUM, "struct Box { uint64 kept; uint64 pick(uint64 a) const { return 1; } uint64 pick(const Sum& s) const { return s.kept + 100; } uint64 ask(const Sum& a, const Sum& b) const { return pick(a + b); } };"], `Box box; ${TWO_SUMS} ${result("box.ask(a, b)")}`, 111n],
+    "an operator result compared by an operator": [["struct Sum { uint64 kept; Sum operator+(const Sum& other) const { Sum out; out.kept = kept + other.kept; return out; } bool operator==(const Sum& other) const { return kept == other.kept; } };"], `${TWO_SUMS} Sum total; total.kept = 11; ${result("(total == (a + b)) ? 1 : 0")}`, 1n],
+    "an array through an alias of its element": [["typedef uint64 Wide;", BOX_OF_ARRAY], `Box box; Array<Wide, 4> list; list.setAll(5); ${result("box.take(list)")}`, 105n],
+    "an id for an m256i": [["struct Box { uint64 kept; uint64 take(const m256i& m) const { return m.u64._0 + 100; } };"], `Box box; id who = id(5, 0, 0, 0); ${result("box.take(who)")}`, 105n],
+    "a uint128 product": [[TAKES_WIDE], `${TWO_WIDE} ${result("take(a * b)")}`, 3015n],
+    "a uint128 difference": [[TAKES_WIDE], `${TWO_WIDE} ${result("take(a - b)")}`, 1002n],
+    "one of two uint128": [[TAKES_WIDE], `${TWO_WIDE} uint64 flag = 1; ${result("take(flag ? a : b)")}`, 1005n],
+    "a uint128 times a number": [[TAKES_WIDE], `${TWO_WIDE} ${result("take(a * 3)")}`, 3015n],
+    "a method, a uint128 product": [["struct Box { uint64 kept; uint64 take(const uint128& w) const { return w.high * 1000 + w.low; } };"], `Box box; ${TWO_WIDE} ${result("box.take(a * b)")}`, 3015n],
+    "two constructors, a number given": [[PAIR, TWO_WAYS, TAKES_TWO], result("take(5)"), 10n],
+    "two constructors, a struct given": [[PAIR, TWO_WAYS, TAKES_TWO], `Pair pair; pair.first = 5; pair.second = 0; ${result("take(pair)")}`, 5n],
+    "two constructors the other way, a number given": [[PAIR, TWO_WAYS_BACK, TAKES_TWO], result("take(5)"), 10n],
+    "two constructors the other way, a struct given": [[PAIR, TWO_WAYS_BACK, TAKES_TWO], `Pair pair; pair.first = 5; pair.second = 0; ${result("take(pair)")}`, 5n],
+    "a method, two constructors, a number and a struct": [[PAIR, TWO_WAYS, "struct Box { uint64 kept; uint64 take(const Two& t) const { return t.kept; } };"], `Box box; Pair pair; pair.first = 5; pair.second = 0; ${result("box.take(5) * 100 + box.take(pair)")}`, 1005n],
+    "a conversion function, the parameter named through its namespace": [[MINE, "struct Box { uint64 kept; uint64 take(const QPI::Asset& a) const { return a.assetName + 100; } };"], `Box box; ${ONE_MINE} ${result("box.take(mine)")}`, 108n],
+    "a conversion function named through its namespace": [["struct Mine { id issuer; uint64 assetName; operator QPI::Asset() const { return { issuer, assetName + 1 }; } };", "struct Box { uint64 kept; uint64 take(const Asset& a) const { return a.assetName + 100; } };"], `Box box; ${ONE_MINE} ${result("box.take(mine)")}`, 108n],
+    "a class template derived through its parameter, for its base": [[HELD, WRAP, "struct Box { uint64 kept; uint64 take(const Holder<uint8>& h) const { return h.kept + 100; } };"], `Box box; Wrap<uint8> wrap; wrap.kept = 5; ${result("box.take(wrap)")}`, 105n],
+    "an instance body, the argument named through its namespace": [[], `OverEdgeHolder<Asset> held; OverEdgeHolder<uint8> plain; ${result("held.pick() * 10 + plain.pick()")}`, 91n, ["template <typename T> struct OverEdgeHolder { T kept; uint64 pick() const; };", "template <typename T> uint64 OverEdgeHolder<T>::pick() const { return 1; }", "template <> uint64 OverEdgeHolder<QPI::Asset>::pick() const { return 9; }"]],
+    "helpers on a number and an id, the null id": [[PICKS_NUMBER, PICKS_ID], result("pick(NULL_ID)"), 100n],
+    "helpers on a number and an id, id::zero()": [[PICKS_NUMBER, PICKS_ID], result("pick(id::zero())"), 100n],
+    "methods on a number and an id, the null id": [[BOX_OF_EITHER], `Box box; ${result("box.pick(NULL_ID)")}`, 100n],
+    "methods on a number and an id, an id built in place": [[BOX_OF_EITHER], `Box box; ${result("box.pick(id(5, 0, 0, 0))")}`, 105n],
+    "methods on a number and an id, the invocator": [[BOX_OF_EITHER], `Box box; ${result("box.pick(qpi.invocator()) > 100 ? 2 : 1")}`, 2n],
+    "a uint128 quotient": [[TAKES_WIDE], `uint128 a(6, 9); uint128 b(0, 3); ${result("take(a / b)")}`, 2003n],
+    "a uint128 shifted left": [[TAKES_WIDE], `uint128 a(6, 9); ${result("take(a << 1)")}`, 12018n],
+    "a uint128 sum under a cast": [[TAKES_WIDE], `uint128 a(6, 9); uint128 b(0, 3); ${result("take((uint128)(a + b))")}`, 6012n],
+};
+
 const TABLES: Record<string, Rows> = {
     "a body written for one instance of a class template": INSTANCE_BODIES,
     "a helper of the contract": HELPERS,
     "a method of a struct": METHODS,
     "a method by every argument": EVERY_ARGUMENT,
     "a method called by a sibling": SIBLINGS,
+    "a value given for a class parameter": CLASS_ARGUMENTS,
     "an overload that calls another": BETWEEN,
     "a function and a template of one name": TEMPLATES,
     "definitions that share a line": ONE_LINE,
@@ -249,6 +364,8 @@ const TABLES: Record<string, Rows> = {
 const RECURSION = (cycle: string) => new RegExp(`recursion is not allowed in a contract: ${cycle}$`, "m");
 const DEFINED = (name: string, owner: string) => new RegExp(`'${name}' is already defined in struct '${owner}' with the same signature`);
 const NO_FIT = /no overload of 'pick' takes these arguments/;
+const NO_TAKE = /no overload of 'take' takes these arguments/;
+const NO_CONVERSION = (from: string, to: string) => new RegExp(`no conversion from '${from}' to '${to}'`);
 
 const REFUSED: Record<string, [members: string[], body: string, message: RegExp, fileScope?: string[]]> = {
     "a function that calls itself": [["static uint64 pick(uint64 a) { return a == 0 ? 5 : pick(a - 1); }"], result("pick(3)"), RECURSION("pick -> pick")],
@@ -274,8 +391,6 @@ const REFUSED: Record<string, [members: string[], body: string, message: RegExp,
     "a member overload set hides a file-scope function of its name": [["static uint64 OverEdgeFree(uint64 a) { return 1; }", "template <typename T> static uint64 OverEdgeFree(T a, uint64 b) { return 2; }"], `id who = SELF; ${result("OverEdgeFree(who)")}`, /no overload of 'OverEdgeFree' takes these arguments/, ["static uint64 OverEdgeFree(const id& a) { return 3; }"]],
     "one argument where another overload defaults its second": [["static uint64 pick(uint64 a) { return 1; }", "static uint64 pick(uint64 a, uint64 b = 2) { return 2; }"], `uint64 big = 1; ${result("pick(big)")}`, /unsupported choice between the overloads of 'pick'/],
     "each overload better in another argument": [["static uint64 pick(uint8 a, uint64 b) { return 1; }", "static uint64 pick(uint64 a, uint8 b) { return 2; }"], `uint8 small = 1; ${result("pick(small, small)")}`, /unsupported choice between the overloads of 'pick'/],
-    "two class overloads and a scalar": [[PAIR, OTHER, "static uint64 pick(const Pair& a) { return 1; }", "static uint64 pick(const Other& a) { return 2; }"], result("pick(5)"), /unsupported choice between the overloads of 'pick'/],
-    "two file-scope class overloads and a scalar": [[], result("OverEdgeFree(5)"), /unsupported choice between the overloads of 'OverEdgeFree'/, ["struct OverEdgeA { uint64 kept; }; struct OverEdgeB { uint64 kept; };", "static uint64 OverEdgeFree(const OverEdgeA& a) { return 1; }", "static uint64 OverEdgeFree(const OverEdgeB& a) { return 2; }"]],
     "a struct method, two conversions": [["struct Box { uint64 kept; uint64 pick(uint8 a) const { return 1; } uint64 pick(uint64 a) const { return 2; } };"], `Box box; uint16 middle = 1; ${result("box.pick(middle)")}`, /ambiguous call to Box::pick/],
     "a struct method, two conversions at a later parameter": [[PARTS_LATER], `Box box; uint16 middle = 1; ${result("box.pick(5, middle)")}`, /ambiguous call to Box::pick/],
     "a struct method, each better in another argument": [["struct Box { uint64 kept; uint64 pick(uint8 a, uint64 b) const { return 1; } uint64 pick(uint64 a, uint8 b) const { return 2; } };"], `Box box; uint8 small = 1; ${result("box.pick(small, small)")}`, /ambiguous call to Box::pick/],
@@ -287,6 +402,42 @@ const REFUSED: Record<string, [members: string[], body: string, message: RegExp,
     "a call that returns a value, assigned to": [["static uint64 pick(uint64 a) { return a; }"], `pick(1) = 5; ${result("7")}`, /assignment target is not a modifiable lvalue/],
     "a method that returns a value, assigned to": [["struct Box { uint64 kept; uint64 get() const { return kept; } };"], `Box box; box.get() = 5; ${result("7")}`, /unsupported assignment target/],
     "a call that returns a value, incremented": [["static uint64 pick(uint64 a) { return a; }"], `pick(1)++; ${result("7")}`, /operand of '\+\+' is not a modifiable lvalue/],
+};
+
+// a value that reaches the parameter in none of the four ways: clang refuses each of these too.
+const REFUSED_BY_BOTH: typeof REFUSED = {
+    "two file-scope structs, given a number": [[], result("OverEdgeFree(5)"), /no overload of 'OverEdgeFree' takes these arguments/, ["struct OverEdgeA { uint64 kept; }; struct OverEdgeB { uint64 kept; };", "static uint64 OverEdgeFree(const OverEdgeA& a) { return 1; }", "static uint64 OverEdgeFree(const OverEdgeB& a) { return 2; }"]],
+    "a number for a struct with no constructor": [[PAIR, TAKES_PAIR], result("take(5)"), NO_TAKE],
+    "a local number for a struct with no constructor": [[PAIR, TAKES_PAIR], `uint64 big = 5; ${result("take(big)")}`, NO_TAKE],
+    "a number for an id": [[TAKES_ID], result("take(5)"), NO_TAKE],
+    "two structs, given a number": [[PAIR, OTHER, "static uint64 pick(const Pair& a) { return 1; }", "static uint64 pick(const Other& a) { return 2; }"], result("pick(5)"), NO_FIT],
+    "a struct for another struct": [[PAIR, OTHER, "static uint64 take(const Other& o) { return o.first + 100; }"], `Pair pair; pair.first = 5; pair.second = 0; ${result("take(pair)")}`, /incompatible aggregate type 'Pair'; expected 'const Other&'/],
+    "two overloads, a struct that is neither": [[PAIR, OTHER, "struct Third { uint64 first; };", "static uint64 pick(const Other& o) { return 1; }", "static uint64 pick(const Third& o) { return 2; }"], `Pair pair; pair.first = 5; pair.second = 0; ${result("pick(pair)")}`, NO_FIT],
+    "a method, a number for a struct with no constructor": [[PAIR, BOX_OF_PAIR], `Box box; ${result("box.take(5)")}`, NO_CONVERSION("sint32", "Pair")],
+    "a number through two constructors": [[WIDE, "struct Outer { uint64 kept; Outer(const Wide& w) { kept = w.kept + 1; } };", "static uint64 take(const Outer& o) { return o.kept; }"], result("take(5)"), NO_TAKE],
+    "a struct with only a two-argument constructor, given a number": [["struct Two { uint64 kept; Two(uint64 a, uint64 b) { kept = a + b; } };", "static uint64 take(const Two& t) { return t.kept; }"], result("take(5)"), NO_TAKE],
+    "a struct given to a helper by value": [[PAIR, OTHER, "static uint64 take(Other o) { return o.first + 100; }"], `Pair pair; pair.first = 5; pair.second = 0; ${result("take(pair)")}`, /incompatible aggregate type 'Pair'; expected 'Other'/],
+    "a method, a struct for another struct": [[PAIR, OTHER, "struct Box { uint64 kept; uint64 take(const Other& o) const { return o.first + 100; } };"], `Box box; Pair pair; pair.first = 5; pair.second = 0; ${result("box.take(pair)")}`, NO_CONVERSION("Pair", "Other")],
+    "a method, a base for its derived struct": [[PAIR, MORE, "struct Box { uint64 kept; uint64 take(const More& m) const { return m.first + 100; } };"], `Box box; Pair pair; pair.first = 5; pair.second = 0; ${result("box.take(pair)")}`, NO_CONVERSION("Pair", "More")],
+    "a helper, another struct built in place": [[PAIR, OTHER, TAKES_PAIR], result("take(Other{ 5, 6 })"), /incompatible aggregate type 'Other'; expected 'const Pair&'/],
+    "a method, another struct built in place": [[PAIR, OTHER, BOX_OF_PAIR], `Box box; ${result("box.take(Other{ 5, 6 })")}`, NO_CONVERSION("Other", "Pair")],
+    "a method, overloads on two structs, a third given": [[PAIR, OTHER, "struct Third { uint64 first; };", "struct Box { uint64 kept; uint64 pick(const Other& o) const { return 1; } uint64 pick(const Third& t) const { return 2; } };"], `Box box; Pair pair; pair.first = 5; pair.second = 0; ${result("box.pick(pair)")}`, /no overload of 'Box::pick' takes these arguments/],
+    "an operator, a number for a struct with no constructor": [["struct Pair { uint64 first; uint64 second; Pair operator+(const Pair& other) const { Pair out; out.first = first + other.first; out.second = 0; return out; } };"], `Pair pair; pair.first = 5; pair.second = 0; Pair sum = pair + 5; ${result("sum.first")}`, NO_CONVERSION("sint32", "Pair")],
+    "an array of another length": [[BOX_OF_ARRAY], `Box box; Array<uint64, 8> list; list.setAll(0); list.set(0, 5); ${result("box.take(list)")}`, /no conversion from 'Array<uint64,#8>' to 'Array</],
+    "a derived struct for an instance its base is not": [["template <typename T> struct Holder { T kept; };", "struct More : public Holder<uint8> { uint64 extra; };", "struct Box { uint64 kept; uint64 take(const Holder<uint64>& h) const { return 7; } };"], `Box box; More more; ${result("box.take(more)")}`, /no conversion from 'More' to 'Holder</],
+    "a conversion function for another struct, a third wanted": [[PAIR, OTHER, TURN, "struct Box { uint64 kept; uint64 take(const Other& o) const { return o.first + 100; } };"], `Box box; Turn turn; turn.a = 5; turn.b = 7; ${result("box.take(turn)")}`, NO_CONVERSION("Turn", "Other")],
+    "a struct built from one struct, another given": [[PAIR, OTHER, FROM_PAIR, TAKES_FROM], `Other other; other.first = 5; other.second = 0; ${result("take(other)")}`, NO_TAKE],
+    "a struct built from a struct, a number given": [[PAIR, FROM_PAIR, TAKES_FROM], result("take(5)"), NO_TAKE],
+    "a method, a struct built from one struct, another given": [[PAIR, OTHER, FROM_PAIR, BOX_OF_FROM], `Box box; Other other; other.first = 5; other.second = 0; ${result("box.take(other)")}`, NO_CONVERSION("Other", "From")],
+    "a method, a struct built from a struct, a number given": [[PAIR, FROM_PAIR, BOX_OF_FROM], `Box box; ${result("box.take(5)")}`, NO_CONVERSION("sint32", "From")],
+    "a struct for an array of its size": [[PAIR, "struct Box { uint64 kept; uint64 take(const Array<uint64, 2>& a) const { return a.get(0) + 100; } };"], `Box box; Pair pair; pair.first = 5; pair.second = 0; ${result("box.take(pair)")}`, /no conversion from 'Pair' to 'Array</],
+    "an array for a struct of its size": [[PAIR, BOX_OF_PAIR], `Box box; Array<uint64, 2> list; list.setAll(5); ${result("box.take(list)")}`, /no conversion from 'Array<uint64,#2>' to 'Pair'/],
+    "an array for a bit array": [["struct Box { uint64 kept; uint64 take(const BitArray<256>& b) const { return 7; } };"], `Box box; Array<uint64, 4> list; list.setAll(5); ${result("box.take(list)")}`, /no conversion from 'Array<uint64,#4>' to 'BitArray</],
+    "an array of signed for an array of unsigned": [[BOX_OF_ARRAY], `Box box; Array<sint64, 4> list; list.setAll(5); ${result("box.take(list)")}`, /no conversion from 'Array<sint64,#4>' to 'Array</],
+    "an array of narrow for an array of wide": [[BOX_OF_ARRAY], `Box box; Array<uint8, 4> list; list.setAll(5); ${result("box.take(list)")}`, /no conversion from 'Array<uint8,#4>' to 'Array</],
+    "an array of a struct for an array of another": [[PAIR, OTHER, "struct Box { uint64 kept; uint64 take(const Array<Other, 2>& a) const { return 7; } };"], `Box box; Array<Pair, 2> list; ${result("box.take(list)")}`, /no conversion from 'Array<Pair,#2>' to 'Array<Other,#2>'/],
+    "a class template derived through its parameter, for another instance": [[HELD, WRAP, "struct Box { uint64 kept; uint64 take(const Holder<uint64>& h) const { return 7; } };"], `Box box; Wrap<uint8> wrap; ${result("box.take(wrap)")}`, /no conversion from 'Wrap<uint8>' to 'Holder</],
+    "a uint128 remainder, which the class does not declare": [[TAKES_WIDE], `uint128 a(6, 9); uint128 b(0, 3); ${result("take(a % b)")}`, /an argument for 'uint128' has no address to pass/],
 };
 
 const CHOICE = (name: string) => new RegExp(`unsupported choice between the overloads of '${name}' — the TypeScript compiler does not implement this yet; build this contract with clang`);
@@ -304,8 +455,7 @@ const CLANG_ONLY: Record<string, [members: string[], body: string, message: RegE
     "a pair for a const object, on a member": [[WHICH, "struct Wrap { Box box; };"], `Wrap wrap; ${result("wrap.box.which()")}`, CHOICE("Box::which"), 1n],
     "a pair for a const object, in a file-scope struct": [[], `OverEdgeBox box; ${result("box.which()")}`, CHOICE("OverEdgeBox::which"), 1n, ["struct OverEdgeBox { uint64 kept; uint64 which() { return 1; } uint64 which() const { return 2; } };"]],
     "an argument with no type to name, beside a template": [["static uint64 probe(uint64 a) { return 1; }", "template <typename T> static uint64 probe(T a) { return 2; }"], result("probe(nullptr)"), CHOICE("probe"), 2n],
-    // a scalar is ranked as reaching any class through a constructor, which is not looked up, so the overload that cannot take the call still ties.
-    "an exact and a class argument against two promotions": [["static uint64 pick(uint8 a, const id& b) { return 2; }", "static uint64 pick(sint32 a, sint32 b) { return 1; }"], `uint8 small = 1; ${result("pick(small, small)")}`, CHOICE("pick"), 1n],
+    "a struct given for a number through its conversion function": [["struct Turn { uint64 a; uint64 b; operator uint64() const { return a + b; } };", "struct Box { uint64 kept; uint64 take(uint64 n) const { return n + 100; } };"], `Box box; Turn turn; turn.a = 5; turn.b = 7; ${result("box.take(turn)")}`, /unsupported conversion from class type to a scalar/, 112n],
     "a function and a template that also fixes a type": [["static uint64 probe(uint64 a, uint64 b) { return 1; }", "template <typename T> static uint64 probe(T a, uint8 b) { return 2; }"], `uint8 small = 5; ${result("probe(small, small)")}`, CHOICE("probe"), 2n],
 };
 
@@ -337,6 +487,18 @@ describe.skipIf(!HAS_CORE)("edge audit — overloaded names", () => {
         for (const [name, [members, body, message, fileScope]] of Object.entries(REFUSED)) {
             test(name, async () => {
                 expect(await errorsOf(contract(members, body, fileScope))).toMatch(message);
+            });
+        }
+    });
+
+    describe("what both compilers refuse", () => {
+        for (const [name, [members, body, message, fileScope]] of Object.entries(REFUSED_BY_BOTH)) {
+            test(name, async () => {
+                expect(await errorsOf(contract(members, body, fileScope))).toMatch(message);
+            });
+
+            toolchainTest(`${name}, as clang refuses it`, wasiToolchain(), async () => {
+                expect(await clangBuilds(NAME, contract(members, body, fileScope), "edge")).toBe(false);
             });
         }
     });

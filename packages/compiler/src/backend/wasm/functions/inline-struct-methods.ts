@@ -110,7 +110,7 @@ export function emitInlineStructMethod(
         const paramType = context.programAnalysis.substInBindings(context.programAnalysis.derefType(parameter.type), bind);
         if (argument) {
             const value = cls.isAddr
-                ? addrIr(context.lowering.argAddr(context, argument, context.programAnalysis.sizeOfType(paramType, bind), paramType, cls.readOnlyRef === true, false, spills))
+                ? addrIr(context.lowering.argAddr(context, argument, context.programAnalysis.sizeOfType(paramType, bind), paramType, cls.readOnlyRef === true, spills))
                 : context.lowering.lowerValueExpression(context, argument);
             context.lines.push(`    ${context.lowering.setLocal(context, slot, value)}`);
         }

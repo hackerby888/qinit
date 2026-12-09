@@ -37,26 +37,28 @@ export function runState(wasm: Uint8Array): ProbeState {
     };
 }
 
-export async function clangState(name: string, source: string, tempPrefix: string): Promise<ProbeState> {
+async function withClangBuild<Result>(name: string, source: string, tempPrefix: string, use: (built: Awaited<ReturnType<typeof buildContractWithClang>>) => Result): Promise<Result> {
     const directory = mkdtempSync(join(tmpdir(), `${tempPrefix}-${name}-`));
 
     try {
         const contractPath = join(directory, `${name}.h`);
         writeFileSync(contractPath, source);
 
-        const built = await buildContractWithClang({
-            contractPath,
-            contractName: name,
-            slot: PARITY_SLOT,
-            corePath: CORE_PATH,
-            outDir: directory,
-            arenaSizeBytes: PARITY_ARENA_BYTES,
-            skipVerify: true,
-        });
-        expect(built.ok).toBe(true);
-
-        return runState(new Uint8Array(readFileSync(built.wasmPath!)));
+        return use(await buildContractWithClang({ contractPath, contractName: name, slot: PARITY_SLOT, corePath: CORE_PATH, outDir: directory, arenaSizeBytes: PARITY_ARENA_BYTES, skipVerify: true }));
     } finally {
         rmSync(directory, { recursive: true, force: true });
     }
+}
+
+export async function clangState(name: string, source: string, tempPrefix: string): Promise<ProbeState> {
+    return withClangBuild(name, source, tempPrefix, (built) => {
+        expect(built.ok).toBe(true);
+
+        return runState(new Uint8Array(readFileSync(built.wasmPath!)));
+    });
+}
+
+/** Whether the clang build takes the source at all: false is its refusal. */
+export async function clangBuilds(name: string, source: string, tempPrefix: string): Promise<boolean> {
+    return withClangBuild(name, source, tempPrefix, (built) => built.ok);
 }

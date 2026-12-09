@@ -105,7 +105,8 @@ export class DeclarationParser {
                 // Conversion operators use their target as the return type.
                 this.parser.state.next();
                 const targetType = this.parser.types.parseTypeSpec();
-                const targetName = targetType.kind === AstKind.NAME ? targetType.name : "?";
+                // named after the target without its namespace, so `operator Asset()` and `operator QPI::Asset()` are found alike.
+                const targetName = targetType.kind === AstKind.NAME ? targetType.name.slice(targetType.name.lastIndexOf(":") + 1) : "?";
                 return this.parser.functions.parseFunctionRest(`operator ${targetName}`, targetType, false, false, false, false, false);
             }
             default:

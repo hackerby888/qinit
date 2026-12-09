@@ -80,8 +80,8 @@ export function emitThisCall(
         if (!fp.isAddr) return context.lowering.emitValue(context, methodArgument);
         // a scalar local given to a mutable reference is asked first: emitAddress would answer with a member of the same name.
         const referent = fp.concreteType ?? context.programAnalysis.derefType(fp.type);
-        const scalarConst = fp.readOnlyRef === true && !context.programAnalysis.isAggregateType(referent);
-        const spilled = scalarConst ? constReferenceTarget(context, methodArgument, referent, spills) : fp.readOnlyRef === true ? null : spillForMutableReference(context, methodArgument, spills);
+        if (context.programAnalysis.isAggregateType(referent)) return context.lowering.argAddr(context, methodArgument, context.programAnalysis.sizeOfType(referent, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS), referent, fp.readOnlyRef === true, spills);
+        const spilled = fp.readOnlyRef === true ? constReferenceTarget(context, methodArgument, referent, spills) : spillForMutableReference(context, methodArgument, spills);
         if (spilled) return spilled;
         const emittedAddress = context.lowering.emitAddress(context, methodArgument);
         if (emittedAddress) return emittedAddress;

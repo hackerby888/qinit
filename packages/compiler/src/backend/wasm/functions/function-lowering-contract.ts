@@ -18,6 +18,8 @@ export interface FunctionLoweringServices {
     emitCallValueIr: typeof import("../calls/value-call").emitCallValueIr;
     emitCompound: typeof import("../statements/compound-emitter").emitCompound;
     emitConstruct: typeof import("../memory/construction").emitConstruct;
+    constructorTakes: typeof import("../calls/overload-ranking").constructorTakes;
+    conversionFunction: typeof import("../calls/overload-ranking").conversionFunction;
     emitContainerCall: typeof import("../calls/containers").emitContainerCall;
     emitDiscardedExpression: typeof import("../expressions/discarded-expression").emitDiscardedExpression;
     emitHelperCall: typeof import("../calls/library-call").emitHelperCall;
@@ -40,6 +42,7 @@ export interface FunctionLoweringServices {
     isAggregate: typeof import("../memory/memory-operations").isAggregate;
     isScalarLocal: typeof import("../expressions/discarded-expression").isScalarLocal;
     isU128Expr: typeof import("../expressions/uint128").isU128Expr;
+    classOperandType: typeof import("../expressions/operator-overload").classOperandType;
     lookupHelper: typeof import("../calls/library-call").lookupHelper;
     lowerBinaryExpression: typeof import("../expressions/binary-expression").lowerBinaryExpression;
     lowerUint128Expression: typeof import("../expressions/uint128").lowerUint128Expression;

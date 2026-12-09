@@ -72,7 +72,7 @@ describe.skipIf(!HAS_CORE)("operator overload resolution", () => {
         const errors = result.diagnostics.filter((diagnostic) => diagnostic.severity === DiagnosticSeverity.ERROR);
 
         // The only one-argument constructor takes the class itself, so there is no conversion: handing it the scalar would pass the argument back forever.
-        expect(errors.map((diagnostic) => diagnostic.message).join(" ")).toContain("aggregate argument 1 is not addressable");
+        expect(errors.map((diagnostic) => diagnostic.message).join(" ")).toContain("no conversion from 'sint32' to 'Sealed'");
     });
 
     // Core hashes a key by raw bytes but probes slots with operator==, so a key whose equality disagrees with its bytes misses its own slot on both backends.

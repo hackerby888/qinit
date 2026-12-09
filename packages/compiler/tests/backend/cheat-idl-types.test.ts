@@ -64,11 +64,11 @@ struct Acc : public ContractBase {
         Collection<Order, 4> orders; LinkedList<Order, 4> list;
     };
     struct Get_input { sint64 i; };
-    struct Get_output { uint64 v; };
+    struct Get_output { uint64 v; Order held; };
     PUBLIC_FUNCTION(Get) {
         CC_PRINT(state.get().nums.get(input.i), state.get().bits.get(input.i), state.get().map.key(input.i), state.get().map.value(input.i));
         CC_PRINT(state.get().set.key(input.i), state.get().orders.element(input.i), state.get().orders.priority(input.i), state.get().orders.pov(input.i));
-        CC_PRINT(state.get().list.element(input.i), state.get().orders.population(), state.get().map.get(input.i, output.v));
+        CC_PRINT(state.get().list.element(input.i), state.get().orders.population(), state.get().map.get(input.i, output.held));
     }
     REGISTER_USER_FUNCTIONS_AND_PROCEDURES() { REGISTER_USER_FUNCTION(Get, 1); }
 };`;
@@ -86,7 +86,7 @@ struct Acc : public ContractBase {
         ["state.get().orders.pov(input.i)", "id", 32],
         ["state.get().list.element(input.i)", "{ id, sint64 }", 40],
         ["state.get().orders.population()", "uint64", 8],
-        ["state.get().map.get(input.i, output.v)", "uint8", 1],
+        ["state.get().map.get(input.i, output.held)", "uint8", 1],
     ]);
 });
 

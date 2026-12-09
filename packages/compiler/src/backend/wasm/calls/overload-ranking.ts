@@ -1,7 +1,6 @@
 import { AstKind, UnsupportedFeature } from "../../../shared/enums";
 import { SCALAR_SIZE } from "../../../shared/scalar-sizes";
 import { isSignedScalarType } from "../memory/memory-operations";
-import { symbolBaseName } from "../abi/tables";
 import type { Expression, TypeSpec } from "../../../ast";
 import type { ProgramAnalysis } from "../../../semantics/program-analysis";
 import type { ResolvedSourceMethod, TemplateBindings } from "../../../semantics/types";
@@ -31,12 +30,6 @@ function scalarWidth(programAnalysis: ProgramAnalysis, type: TypeSpec): number |
 /** How well an argument type binds to a parameter type, by the ranking C++ uses. Expressed in width and signedness, so it holds for any scalar spelling. */
 export function conversionRank(programAnalysis: ProgramAnalysis, from: TypeSpec, to: TypeSpec): number {
     const target = programAnalysis.derefType(to);
-
-    // Reaching a class from a scalar needs a converting constructor, which ranks below every standard conversion.
-    if (programAnalysis.isAggregateType(target)) {
-        return CONVERSION_RANK.userDefined;
-    }
-
     const fromWidth = scalarWidth(programAnalysis, from);
     const toWidth = scalarWidth(programAnalysis, target);
 
@@ -72,11 +65,39 @@ export interface OverloadFit {
     typed: boolean;
 }
 
-function derivesFrom(programAnalysis: ProgramAnalysis, derived: TypeSpec, base: TypeSpec): boolean {
-    const derivedName = programAnalysis.baseTemplateName(programAnalysis.derefType(derived));
-    const baseName = programAnalysis.baseTemplateName(programAnalysis.derefType(base));
+/** Whether one constructor of a class takes a value of this type as its only argument. Asked only for a value that is not of the class, so a copy constructor never answers. */
+export function constructorTakes(programAnalysis: ProgramAnalysis, classType: TypeSpec, from: TypeSpec, templateBindings: TemplateBindings): boolean {
+    const resolved = programAnalysis.resolveType(programAnalysis.derefType(classType), templateBindings);
 
-    return !!derivedName && !!baseName && programAnalysis.methodOwnerNames(derivedName).includes(symbolBaseName(baseName));
+    if (resolved.kind !== AstKind.NAME && resolved.kind !== AstKind.TEMPLATE_INSTANCE) return false;
+
+    let offered: ResolvedSourceMethod[] = [];
+    const only = programAnalysis.resolveSourceMethodDefinition(resolved.name, resolved.kind === AstKind.TEMPLATE_INSTANCE ? resolved.callArguments : [], resolved.name, 1, (viable) => (offered = viable)[0]);
+
+    return (offered.length ? offered : only ? [only] : []).some((constructor) => {
+        const parameters = constructor.definition.functionParameters ?? [];
+
+        if (!parameters.length || parameters.slice(1).some((parameter) => parameter.defaultValue === undefined)) return false;
+
+        const taken = programAnalysis.substInBindings(programAnalysis.derefType(parameters[0].type), constructor.ownerBindings);
+
+        if (programAnalysis.isAggregateType(from)) return programAnalysis.bindsAsClass(from, taken, templateBindings);
+
+        return !programAnalysis.isAggregateType(taken) && conversionRank(programAnalysis, from, taken) !== CONVERSION_RANK.none;
+    });
+}
+
+/** The name of the conversion function a class declares for the wanted type (`operator Asset() const`), or null: the other way a class reaches a parameter of another class. */
+export function conversionFunction(programAnalysis: ProgramAnalysis, from: TypeSpec, to: TypeSpec, templateBindings: TemplateBindings): string | null {
+    const source = programAnalysis.resolveType(programAnalysis.derefType(from), templateBindings);
+    const target = programAnalysis.resolveType(programAnalysis.derefType(to), templateBindings);
+
+    if ((source.kind !== AstKind.NAME && source.kind !== AstKind.TEMPLATE_INSTANCE) || target.kind !== AstKind.NAME) return null;
+
+    // the parser names it after the target without its namespace.
+    const name = `operator ${target.name.slice(target.name.lastIndexOf(":") + 1)}`;
+
+    return programAnalysis.resolveSourceMethodDefinition(source.name, source.kind === AstKind.TEMPLATE_INSTANCE ? source.callArguments : [], name, 0) ? name : null;
 }
 
 /** How a candidate takes arguments of these types, or null when it cannot take the call. An argument with no type to name is null. */
@@ -89,7 +110,6 @@ export function overloadFit(programAnalysis: ProgramAnalysis, candidate: Overloa
         return null;
     }
 
-    const classKey = (type: TypeSpec) => programAnalysis.typeKey(programAnalysis.resolveType(programAnalysis.derefType(type), templateBindings));
     const fit: OverloadFit = { ranks: [], exact: true, typed: true };
 
     for (const [index, argumentType] of argumentTypes.entries()) {
@@ -102,16 +122,24 @@ export function overloadFit(programAnalysis: ProgramAnalysis, candidate: Overloa
             continue;
         }
 
-        let rank: number = conversionRank(programAnalysis, argumentType, parameterType);
+        const toClass = programAnalysis.isAggregateType(programAnalysis.derefType(parameterType));
+        let rank: number;
 
         if (programAnalysis.isAggregateType(argumentType)) {
-            // a class binds best to a parameter of its own class, then to one of a base; another class is reached only if a conversion is declared, which is not looked up here.
-            if (!programAnalysis.isAggregateType(parameterType)) {
-                return null;
-            }
+            // a class binds best to a parameter of its own class, then to one of a base, then to a class it converts to by a constructor there or a conversion function here; it reaches nothing else.
+            if (!toClass) return null;
 
-            if (classKey(argumentType) === classKey(parameterType)) rank = CONVERSION_RANK.exact;
-            else rank = derivesFrom(programAnalysis, argumentType, parameterType) ? CONVERSION_RANK.conversion : CONVERSION_RANK.userDefined;
+            if (programAnalysis.sameType(argumentType, parameterType, templateBindings)) rank = CONVERSION_RANK.exact;
+            else if (programAnalysis.bindsAsClass(argumentType, parameterType, templateBindings)) rank = CONVERSION_RANK.conversion;
+            else if (constructorTakes(programAnalysis, parameterType, argumentType, templateBindings) || conversionFunction(programAnalysis, argumentType, parameterType, templateBindings)) rank = CONVERSION_RANK.userDefined;
+            else return null;
+        } else if (toClass) {
+            // a number reaches a class through a constructor that takes one, which ranks below every standard conversion; a class with none cannot take it.
+            if (!constructorTakes(programAnalysis, parameterType, argumentType, templateBindings)) return null;
+
+            rank = CONVERSION_RANK.userDefined;
+        } else {
+            rank = conversionRank(programAnalysis, argumentType, parameterType);
         }
 
         if (rank === CONVERSION_RANK.none) fit.typed = false;

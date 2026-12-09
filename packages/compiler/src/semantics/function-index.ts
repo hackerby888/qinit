@@ -52,20 +52,8 @@ function bodyForInstance(programAnalysis: ProgramAnalysis, ownerTypeName: string
 
     if (!instance) return general;
 
-    // two spellings name one instance when every template parameter is bound alike, the defaulted ones included.
-    const bound = programAnalysis.bindContainer(instance.name, instance.templateArguments);
-    const sameInstance = (named: TypeSpec[]) => {
-        const written = programAnalysis.bindContainer(instance.name, named);
-
-        return (programAnalysis.templateByName(instance.name)?.params ?? []).every((parameter) => {
-            if (parameter.kind !== AstKind.TYPE) return written.values.has(parameter.name) && written.values.get(parameter.name) === bound.values.get(parameter.name);
-
-            const one = written.types.get(parameter.name);
-            const other = bound.types.get(parameter.name);
-
-            return !!one && !!other && spelled(one, EMPTY_TEMPLATE_BINDINGS) === spelled(other, EMPTY_TEMPLATE_BINDINGS);
-        });
-    };
+    const asked: TypeSpec = { kind: AstKind.TEMPLATE_INSTANCE, name: instance.name, callArguments: instance.templateArguments };
+    const sameInstance = (named: TypeSpec[]) => programAnalysis.sameType({ kind: AstKind.TEMPLATE_INSTANCE, name: instance.name, callArguments: named }, asked);
     const parameters = general.definition.functionParameters ?? [];
     const own = instance.written.find((body) => {
         const given = body.functionParameters ?? [];

@@ -23,6 +23,9 @@ export class Validator {
     loopDepth = 0;
     constants = new Map<string, bigint>();
     aggregateNames = new Set<string>(["id", "m256i", "uint128"]);
+    // structs that may be given for another class (they name a base or declare a conversion function), and structs that may be built from one (they declare a constructor).
+    givenAsAnother = new Set<string>();
+    builtFromAnother = new Set<string>(["uint128"]);
     // Map typedef aliases to canonical type names for aggregate checks.
     typeAliases = new Map<string, string>([
         ["id", "m256i"],

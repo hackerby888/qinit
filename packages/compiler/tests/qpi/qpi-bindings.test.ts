@@ -217,6 +217,6 @@ struct CONTRACT_STATE_TYPE : public ContractBase {
             strict: false,
         });
         expect(nonAddressable.wasm).toHaveLength(0);
-        expect(nonAddressable.diagnostics.some((diagnostic) => /not (?:an )?addressable/i.test(diagnostic.message))).toBe(true);
+        expect(nonAddressable.diagnostics.map((diagnostic) => diagnostic.message).join("\n")).toMatch(/no conversion from 'sint32' to 'm256i'/);
     });
 });

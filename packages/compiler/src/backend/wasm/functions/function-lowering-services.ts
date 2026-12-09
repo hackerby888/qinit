@@ -3,12 +3,14 @@ import { registerFunctionLoweringServices } from "./function-lowering-registry";
 import { aggOperand, emitValue, lowerValueExpression } from "../expressions/value-expression";
 import { allocateScratchSlot, allocateScratchSlotNode, argAddr, isAggregate, setLocal } from "../memory/memory-operations";
 import { emitConstruct, resolveContainerElem } from "../memory/construction";
+import { constructorTakes, conversionFunction } from "../calls/overload-ranking";
 import { collectFunctionLocals } from "./local-collector";
 import { emitStatement } from "../statements/statement-emitter";
 import { allocateTemporaryLocalName, emitArrayInitializer, emitHelperFunction } from "./function-emitter";
 import { askOnly, inspectExpressionAddress, resolveExpressionAddress, resolveLvalue, withHeldLvalue } from "../memory/address-resolution";
 import { promoteInfo, scalarTypeInfo, usualConversion } from "../expressions/conversions";
 import { emitU128, isU128Expr, lowerUint128Expression, sourceU128Result } from "../expressions/uint128";
+import { classOperandType } from "../expressions/operator-overload";
 import { emitQpiCall, materializeAssetAddress, materializeSelect } from "../calls/qpi";
 import { emitAggHelperCall, emitHelperCall, lookupHelper, pickHelperOverload } from "../calls/library-call";
 import { emitProposalProxyAddr, emitProposalProxyCall, emitProxySiblingCall } from "../calls/proxy";
@@ -45,6 +47,8 @@ export const FUNCTION_LOWERING_SERVICES: FunctionLoweringServices = {
     emitCallValueIr,
     emitCompound,
     emitConstruct,
+    constructorTakes,
+    conversionFunction,
     emitContainerCall,
     emitDiscardedExpression,
     emitHelperCall,
@@ -67,6 +71,7 @@ export const FUNCTION_LOWERING_SERVICES: FunctionLoweringServices = {
     isAggregate,
     isScalarLocal,
     isU128Expr,
+    classOperandType,
     lookupHelper,
     lowerBinaryExpression,
     lowerUint128Expression,
