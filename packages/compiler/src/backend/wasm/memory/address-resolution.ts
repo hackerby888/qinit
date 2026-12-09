@@ -438,6 +438,7 @@ export function resolveExpressionAddress(context: FunctionEmissionContext, expre
 /** Runs a lowering step for its answer alone: nothing it emitted or remembered is kept, so asking about an expression never runs it. An address in the answer points at what was dropped. */
 export function askOnly<Answer>(context: FunctionEmissionContext, question: () => Answer): Answer {
     const emitted = context.lines.length;
+    const declared = context.localVars.size;
     const remembered = context.materializedCalls;
     const asked = new WeakMap<object, ResolvedAddress>();
 
@@ -448,6 +449,8 @@ export function askOnly<Answer>(context: FunctionEmissionContext, question: () =
     } finally {
         context.lines.length = emitted;
         context.materializedCalls = remembered;
+        // the locals it declared go with the lines that set them. Their names are not handed out again, so a line that outlived the ask names a local that does not exist.
+        if (context.localVars.size > declared) for (const name of [...context.localVars.keys()].slice(declared)) context.localVars.delete(name);
     }
 }
 /** What an expression's address is like, without the address: the type, size and constness a caller may ask for and still lower the expression itself. */
