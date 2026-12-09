@@ -110,13 +110,24 @@ export function emitAddress(context: FunctionEmissionContext, expression: Expres
     }
     if (expression.kind === AstKind.C_CAST || expression.kind === AstKind.STATIC_CAST) return emitAddress(context, expression.expression);
     if (expression.kind === AstKind.TERNARY) {
-        const ta = context.lowering.resolveExpressionAddress(context, expression.then)?.addr ?? emitAddress(context, expression.then);
-        const ea = ta ? (context.lowering.resolveExpressionAddress(context, expression.else_)?.addr ?? emitAddress(context, expression.else_)) : null;
-        if (ta && ea) {
+        // what an arm has to run is kept apart, so it runs only when that arm is taken, and after the condition.
+        const arm = (side: Expression) => {
+            const outer = context.lines;
+            context.lines = [];
+            try {
+                return { address: context.lowering.resolveExpressionAddress(context, side)?.addr ?? emitAddress(context, side), lines: context.lines };
+            } finally {
+                context.lines = outer;
+            }
+        };
+        const then = arm(expression.then);
+        const otherwise = then.address ? arm(expression.else_) : null;
+        if (then.address && otherwise?.address) {
             const branchAddress = context.lowering.allocateTemporaryLocalName(context);
-            context.lines.push(
-                `    ${context.lowering.setLocal(context, branchAddress, watIr.selectValue(addrIr(ta), addrIr(ea), watIr.operation("i64.ne", watIr.i64Constant(0), context.lowering.lowerValueExpression(context, expression.condition))))}`,
-            );
+            const taken = watIr.operation("i64.ne", watIr.i64Constant(0), context.lowering.lowerValueExpression(context, expression.condition));
+            const set = (address: string) => `    ${context.lowering.setLocal(context, branchAddress, addrIr(address))}`;
+            if (then.lines.length || otherwise.lines.length) context.lines.push(`    (if ${watIr.serializeWatNode(taken)} (then`, ...then.lines, set(then.address), "    ) (else", ...otherwise.lines, set(otherwise.address), "    ))");
+            else context.lines.push(`    ${context.lowering.setLocal(context, branchAddress, watIr.selectValue(addrIr(then.address), addrIr(otherwise.address), taken))}`);
             return `(local.get $${branchAddress})`;
         }
     }

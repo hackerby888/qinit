@@ -33,6 +33,9 @@ const MEMBERS = [
     "template <typename T> static uint64 lone(T a) { return a; }",
     "static uint64 both(const id& a) { return 50; }",
     "template <typename T> static uint64 both(T a) { return a; }",
+    "static uint64 head(const Pair& p) { return p.first; }",
+    "static id who(uint64& counter) { counter += 1; return id(counter + 6, 0, 0, 0); }",
+    "static Pair chosen(uint64 which, uint64& counter) { Pair other; other.first = 3; other.second = 0; return which == 0 ? make(counter) : other; }",
 ];
 
 // `#` is the position's number: every position has its own locals and its own state word.
@@ -148,6 +151,27 @@ const METHODS: Record<string, [body: string, recorded: bigint]> = {
     "of a container member, written": ["Holder holders#[2]; holders#[0].items.set(1, 7); holders#[1].items.set(1, 8); holders#[bump(counter#) - 1].items.set(1, 9); got# = holders#[0].items.get(1) + holders#[1].items.get(1) * 10;", 807100089n],
 };
 
+// a choice between two values: the condition runs first, then the arm it takes and no other.
+const CHOICES: Record<string, [body: string, recorded: bigint]> = {
+    "the arm taken is a call": ["Pair other#; other#.first = 3; other#.second = 0; Pair p# = zero# == 0 ? make(counter#) : other#; got# = p#.first;", 807100007n],
+    "the arm not taken is a call": ["Pair other#; other#.first = 3; other#.second = 0; Pair p# = one# == 0 ? make(counter#) : other#; got# = p#.first;", 807000003n],
+    "the second arm, not taken, is a call": ["Pair other#; other#.first = 3; other#.second = 0; Pair p# = zero# == 0 ? other# : make(counter#); got# = p#.first;", 807000003n],
+    "the second arm, taken, is a call": ["Pair other#; other#.first = 3; other#.second = 0; Pair p# = one# == 0 ? other# : make(counter#); got# = p#.first;", 807100007n],
+    "both arms are calls": ["Pair p# = zero# == 0 ? make(counter#) : make(counter#); got# = p#.first;", 807100007n],
+    "the condition is a call the arm reads after it": ["Pair other#; other#.first = 3; other#.second = 0; Pair p# = bump(counter#) == 1 ? make(counter#) : other#; got# = p#.first;", 807200008n],
+    "the arm taken is a method call": ["Pair other#; other#.first = 3; other#.second = 0; Pair p# = zero# == 0 ? maker#.build(counter#) : other#; got# = p#.first;", 807100007n],
+    "the arm not taken is a static method call": ["Pair other#; other#.first = 3; other#.second = 0; Pair p# = one# == 0 ? Maker::cast(counter#) : other#; got# = p#.first;", 807000003n],
+    "handed to a helper": ["Pair other#; other#.first = 3; other#.second = 0; got# = head(one# == 0 ? make(counter#) : other#);", 807000003n],
+    "assigned": ["Pair other#; other#.first = 3; other#.second = 0; Pair p#; p# = one# == 0 ? make(counter#) : other#; got# = p#.first;", 807000003n],
+    "returned by a helper": ["got# = chosen(one#, counter#).first;", 807000003n],
+    "a choice inside a choice": ["Pair other#; other#.first = 3; other#.second = 0; Pair p# = one# == 0 ? make(counter#) : zero# == 0 ? make(counter#) : other#; got# = p#.first;", 807100007n],
+    "an id the arm not taken makes": ["id none# = id::zero(); id a# = one# == 0 ? who(counter#) : none#; got# = a#.u64._0;", 807000000n],
+    "an id the arm taken makes": ["id none# = id::zero(); id a# = zero# == 0 ? who(counter#) : none#; got# = a#.u64._0;", 807100007n],
+    "two objects, no call": ["Pair other#; other#.first = 3; other#.second = 0; Pair mine#; mine#.first = 4; mine#.second = 0; Pair p# = one# == 0 ? mine# : other#; got# = p#.first;", 807000003n],
+    "a 128-bit value the arm not taken makes": ["uint128 u# = one# == 0 ? wide(counter#) : uint128(0, 3); got# = u#.low;", 807000003n],
+    "a number the arm not taken makes": ["uint64 x# = one# == 0 ? bump(counter#) : 3; got# = x#;", 807000003n],
+};
+
 // one contract a suite: every position in it is a state word, named in what a failure prints.
 function suite(name: string, positions: [name: string, body: string, recorded: bigint][]): void {
     const source = contract(positions.map(([, body]) => body));
@@ -185,6 +209,10 @@ describe("an expression is evaluated once", () => {
 
     describe("the object of a method call", () => {
         suite("an element a call picks", Object.entries(METHODS).map(([position, [body, recorded]]) => [position, body, recorded]));
+    });
+
+    describe("a choice between two values", () => {
+        suite("the arm it takes runs, after the condition", Object.entries(CHOICES).map(([position, [body, recorded]]) => [position, body, recorded]));
     });
 
     describe("an argument a call has to type before it knows what it calls", () => {
