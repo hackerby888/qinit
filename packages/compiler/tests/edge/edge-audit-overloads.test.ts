@@ -348,6 +348,119 @@ const CLASS_ARGUMENTS: Rows = {
     "a uint128 sum under a cast": [[TAKES_WIDE], `uint128 a(6, 9); uint128 b(0, 3); ${result("take((uint128)(a + b))")}`, 6012n],
 };
 
+const COLOR = "enum Color : uint8 { RED, GREEN };";
+const SHADE = "enum Shade : uint8 { DARK, LIGHT };";
+const MODE = "enum class Mode : uint8 { A, B };";
+const PLAIN = "enum Plain { P0, P1 };";
+const KIND_FIELDS = "struct Held { Color color; bool flag; bit one; };";
+const KIND_RESULTS = "struct Box { uint64 kept; Color color() const { return GREEN; } bool yes() const { return true; } };";
+const KINDS = "Color c = GREEN; Color d = RED; bool flag = true; bit one = true; uint8 small = 1; uint64 big = 1; Held held; held.color = GREEN; held.flag = true; held.one = true; Box box; Over over;";
+const FLAGS = "bool flag = true; bit one = true; uint8 small = 1; uint64 big = 1;";
+const THROUGH = "template <typename T> static uint64 through(T a) { return pick(a); }";
+const picks = (...types: string[]) => types.map((type, index) => `static uint64 pick(${type} a) { return ${index + 1}; }`);
+const over = (...types: string[]) => `struct Over { uint64 kept; ${types.map((type, index) => `uint64 pick(${type} a) const { return ${index + 1}; }`).join(" ")} };`;
+const ENUM_PATHS = [COLOR, KIND_FIELDS, "static Color make() { return GREEN; }", KIND_RESULTS, over("Color", "uint8"), ...picks("Color", "uint8"), "static uint64 take(Color a) { return a == GREEN ? 7 : 3; }"];
+const BOOL_PATHS = [COLOR, KIND_FIELDS, "static bool yes() { return true; }", KIND_RESULTS, over("bool", "uint8"), ...picks("bool", "uint8"), "static uint64 take(bool a) { return a ? 7 : 3; }"];
+// one shape of argument down three call paths: two helpers, one helper, two methods. Each digit is one path.
+const everyPath = (members: string[], shape: string, expected = 171n): Rows[string] => [members, `${KINDS} ${result(`pick(${shape}) * 100 + take(${shape}) * 10 + over.pick(${shape})`)}`, expected];
+
+// bool, bit and an enum are types of their own to an overload, whatever shape of expression gives them.
+const SCALAR_KINDS: Rows = {
+    "an enum, a local": everyPath(ENUM_PATHS, "c"),
+    "an enum, an enumerator": everyPath(ENUM_PATHS, "GREEN"),
+    "an enum, an enumerator named through its enum": everyPath(ENUM_PATHS, "Color::GREEN"),
+    "an enum, a c cast": everyPath(ENUM_PATHS, "(Color)1"),
+    "an enum, a static cast": everyPath(ENUM_PATHS, "static_cast<Color>(1)"),
+    "an enum, a struct field": everyPath(ENUM_PATHS, "held.color"),
+    "an enum, one of two enumerators": everyPath(ENUM_PATHS, "flag ? GREEN : RED"),
+    "an enum, one of two locals": everyPath(ENUM_PATHS, "flag ? c : d"),
+    "an enum, a helper result": everyPath(ENUM_PATHS, "make()"),
+    "an enum, a method result": everyPath(ENUM_PATHS, "box.color()"),
+    "an enum, an assignment": everyPath(ENUM_PATHS, "(d = GREEN)"),
+    "an enum, in brackets": everyPath(ENUM_PATHS, "(c)"),
+    "a bool, a local": everyPath(BOOL_PATHS, "flag"),
+    "a bool, true": everyPath(BOOL_PATHS, "true"),
+    "a bool, a comparison": everyPath(BOOL_PATHS, "big == 1"),
+    "a bool, a negation": everyPath(BOOL_PATHS, "!flag", 131n),
+    "a bool, a logical and": everyPath(BOOL_PATHS, "flag && big > 0"),
+    "a bool, a c cast": everyPath(BOOL_PATHS, "(bool)big"),
+    "a bool, a static cast": everyPath(BOOL_PATHS, "static_cast<bool>(big)"),
+    "a bool, a struct field": everyPath(BOOL_PATHS, "held.flag"),
+    "a bool, a helper result": everyPath(BOOL_PATHS, "yes()"),
+    "a bool, a method result": everyPath(BOOL_PATHS, "box.yes()"),
+    "a bool, a library function's result": everyPath(BOOL_PATHS, "isZero(SELF)", 131n),
+    "a bool, two ids compared": everyPath(BOOL_PATHS, "SELF == SELF"),
+    "a bool, an assignment": everyPath(BOOL_PATHS, "(flag = true)"),
+    "a bit for a bool, a local": everyPath(BOOL_PATHS, "one"),
+    "a bit for a bool, a struct field": everyPath(BOOL_PATHS, "held.one"),
+    "bool beside uint8, each given": [picks("bool", "uint8"), `${FLAGS} ${result("pick(flag) + pick(small) * 10")}`, 21n],
+    "bool beside sint32, a narrow number and a bool given": [picks("bool", "sint32"), `${FLAGS} ${result("pick(small) + pick(flag) * 10")}`, 12n],
+    "bool for sint32 or uint64": [picks("sint32", "uint64"), `${FLAGS} ${result("pick(flag)")}`, 1n],
+    "bool for uint8 or sint32": [picks("uint8", "sint32"), `${FLAGS} ${result("pick(flag)")}`, 2n],
+    "bool for a wide number alone": [picks("uint64"), `${FLAGS} ${result("pick(flag) + 100")}`, 101n],
+    "true beside sint32": [picks("bool", "sint32"), result("pick(true)"), 1n],
+    "a number literal beside bool": [picks("bool", "sint32"), result("pick(1)"), 2n],
+    "a typedef of bool": [["typedef bool Flag;", ...picks("bool", "uint8")], `Flag f = true; uint8 small = 1; ${result("pick(f) * 10 + pick(small)")}`, 12n],
+    "an auto local from a comparison": [picks("bool", "uint8"), `${FLAGS} auto f = big == 1; ${result("pick(f)")}`, 1n],
+    "a template deduces a bool, then picks": [[...picks("bool", "uint8"), THROUGH], `${FLAGS} ${result("through(flag) * 10 + through(big == 1)")}`, 11n],
+    "a sibling picks by a bool": [["struct Box { uint64 kept; uint64 pick(bool a) const { return 1; } uint64 pick(uint8 a) const { return 2; } uint64 run() const { bool f = true; uint8 small = 1; return pick(f) * 100 + pick(small == 1) * 10 + pick(small); } };"], `Box box; ${result("box.run()")}`, 112n],
+    "a struct built from a bool, given a number": [["struct Wrap { uint64 kept; Wrap(bool b) { kept = 9; } };", "static uint64 pick(const Wrap& w) { return w.kept; }"], `${FLAGS} ${result("pick(small)")}`, 9n],
+    "bit beside uint8, a bool given": [picks("bit", "uint8"), `${FLAGS} ${result("pick(flag)")}`, 2n],
+    "bit beside sint32, true given": [picks("bit", "sint32"), result("pick(true)"), 2n],
+    "bit beside uint8, a bit given": [picks("bit", "uint8"), `${FLAGS} ${result("pick(one)")}`, 1n],
+    "sint32 beside uint64, a bit given": [picks("sint32", "uint64"), `${FLAGS} ${result("pick(one)")}`, 1n],
+    "bit beside bool, each given": [picks("bit", "bool"), `${FLAGS} ${result("pick(flag) * 10 + pick(one)")}`, 21n],
+    "bit beside uint8, a comparison given": [picks("bit", "uint8"), `${FLAGS} ${result("pick(big == 1)")}`, 2n],
+    "bit beside uint64, a narrow number given": [picks("bit", "uint64"), `${FLAGS} ${result("pick(small)")}`, 2n],
+    "one helper on a bit, each kind given": [["static uint64 take(bit a) { return a ? 7 : 3; }"], `${FLAGS} ${result("take(flag) * 100 + take(small) * 10 + take(big == 2)")}`, 773n],
+    "a BitArray element for bool or uint8": [picks("bool", "uint8"), `BitArray<8> bits; bits.setAll(0); bits.set(1, true); ${result("pick(bits.get(1)) * 10 + (bits.get(1) ? 1 : 0)")}`, 11n],
+    "methods, bit beside uint8, each given": [[over("bit", "uint8")], `Over over; ${FLAGS} ${result("over.pick(flag) * 100 + over.pick(one) * 10 + over.pick(small)")}`, 212n],
+    "a method on a bit alone, a number and a bool given": [[over("bit")], `Over over; ${FLAGS} ${result("over.pick(small) * 10 + over.pick(flag)")}`, 11n],
+    "a template deduces a bit, then picks": [[...picks("bit", "bool"), THROUGH], `${FLAGS} ${result("through(one) * 10 + through(flag)")}`, 12n],
+    "one of two bits": [picks("bit", "bool"), `${FLAGS} ${result("pick(flag ? one : one)")}`, 1n],
+    "a bit negated": [picks("bit", "bool"), `${FLAGS} ${result("pick(!one)")}`, 2n],
+    "an enum beside its integer, each given": [[COLOR, ...picks("Color", "uint8")], `Color c = GREEN; uint8 small = 1; ${result("pick(c) + pick(small) * 10")}`, 21n],
+    "an enum for a number alone": [[COLOR, ...picks("uint64")], `Color c = GREEN; ${result("pick(c)")}`, 1n],
+    "an enum for its integer or a wider number": [[COLOR, ...picks("uint8", "uint64")], `Color c = GREEN; ${result("pick(c)")}`, 1n],
+    "an enum for sint32 or uint64": [[COLOR, ...picks("sint32", "uint64")], `Color c = GREEN; ${result("pick(c)")}`, 1n],
+    "an enum for its integer or the int past it": [[COLOR, ...picks("sint32", "uint8")], `Color c = GREEN; ${result("pick(c)")}`, 2n],
+    "an enum for the int past it or a wide number": [[COLOR, ...picks("uint64", "sint32")], `Color c = GREEN; ${result("pick(c)")}`, 2n],
+    "two enums, one of them given": [[COLOR, SHADE, ...picks("Color", "Shade")], `Shade s = LIGHT; ${result("pick(s)")}`, 2n],
+    "an enum beside bool": [[COLOR, ...picks("bool", "Color")], `Color c = GREEN; ${result("pick(c)")}`, 2n],
+    "two enums compared, beside the enum": [[COLOR, ...picks("bool", "Color")], `Color c = GREEN; ${result("pick(c == GREEN)")}`, 1n],
+    "an enum or'ed with a number is a number": [[COLOR, ...picks("Color", "sint32")], `Color c = GREEN; ${result("pick(c | 1)")}`, 2n],
+    "an unnamed enum's constant is an int": [["enum { LIMIT = 5 };", ...picks("uint8", "sint32", "uint64")], result("pick(LIMIT)"), 2n],
+    "an enum of no fixed type beside sint32": [[PLAIN, ...picks("Plain", "sint32")], result("pick(P1)"), 1n],
+    "an enum of no fixed type for sint32 or uint64": [[PLAIN, ...picks("sint32", "uint64")], result("pick(P1)"), 1n],
+    "a scoped enum for its own parameter": [[MODE, "static uint64 pick(Mode a) { return a == Mode::B ? 7 : 3; }"], result("pick(Mode::B)"), 7n],
+    "a scoped enum beside a number, a number given": [[MODE, ...picks("Mode", "uint64")], `uint8 small = 1; ${result("pick(small)")}`, 2n],
+    "a scoped enum beside a number, the enum given": [[MODE, ...picks("Mode", "uint64")], result("pick(Mode::B)"), 1n],
+    "a scoped enumerator beside uint8": [[MODE, ...picks("Mode", "uint8")], result("pick(Mode::B)"), 1n],
+    "a scoped cast beside uint8": [[MODE, ...picks("Mode", "uint8")], result("pick((Mode)1)"), 1n],
+    "a scoped enum under a cast for a number": [[MODE, ...picks("uint64")], result("pick((uint64)Mode::B) + 100"), 101n],
+    "a struct built from a scoped enum, beside a number": [[MODE, "struct Wrap { uint64 kept; Wrap(Mode m) { kept = 9; } };", "static uint64 pick(const Wrap& w) { return w.kept; }", "static uint64 pick(uint64 a) { return 2; }"], result("pick(Mode::B)"), 9n],
+    "an auto local from an enumerator": [[COLOR, ...picks("Color", "uint8")], `auto e = GREEN; ${result("pick(e)")}`, 1n],
+    "an auto local from a helper that gives an enum": [[COLOR, "static Color make() { return GREEN; }", ...picks("Color", "uint8")], `auto e = make(); ${result("pick(e)")}`, 1n],
+    "a template deduces an enum, then picks": [[COLOR, ...picks("Color", "uint8"), THROUGH], `Color c = GREEN; ${result("through(c) * 10 + through(GREEN)")}`, 11n],
+    "a method template's parameter takes an enum": [[COLOR, "struct Box { uint64 kept; template <typename T> uint64 size(T a) const { return sizeof(T); } };"], `Box box; Color c = GREEN; ${result("box.size(c) * 10 + box.size(GREEN)")}`, 11n],
+    "a sibling picks by an enum": [[COLOR, "struct Box { uint64 kept; uint64 pick(Color a) const { return 1; } uint64 pick(uint8 a) const { return 2; } uint64 run() const { Color c = GREEN; uint8 small = 1; return pick(c) * 100 + pick(GREEN) * 10 + pick(small); } };"], `Box box; ${result("box.run()")}`, 112n],
+    "a typedef of an enum": [[COLOR, "typedef Color Hue;", ...picks("Color", "uint8")], `Hue h = GREEN; ${result("pick(h)")}`, 1n],
+    "a file-scope enum and helpers": [[], `Tone t = HIGH; ${result("choose(t) * 10 + choose(HIGH)")}`, 11n, ["enum Tone : uint8 { LOW, HIGH };", "static uint64 choose(Tone a) { return 1; }", "static uint64 choose(uint8 a) { return 2; }"]],
+    "an enum in a namespace, named through it": [["static uint64 pick(Far::Reach a) { return 1; }", "static uint64 pick(uint8 a) { return 2; }"], result("pick(Far::NEAR) * 10 + pick((uint8)1)"), 12n, ["namespace Far { enum Reach : uint8 { NEAR, AWAY }; }"]],
+    "a library enum, its enumerator and a local": [picks("InterContractCallError", "uint8"), `InterContractCallError e = NoCallError; ${result("pick(CallErrorInsufficientFees) * 100 + pick(e) * 10 + pick((uint8)1)")}`, 112n],
+    "an int-wide enum shifted, negated or plussed is an int": [[PLAIN, ...picks("Plain", "sint32")], `Plain p = P1; ${result("pick(p << 1) * 100 + pick(-p) * 10 + pick(+p)")}`, 222n],
+    "a template gives back the bool it took": [[...picks("bool", "uint8"), "template <typename T> static T same(T a) { return a; }"], `${FLAGS} ${result("pick(same(flag)) * 10 + pick(same(small))")}`, 12n],
+    "a method template gives back the bool it took": [[...picks("bool", "uint8"), "struct Box { uint64 kept; template <typename T> T same(T a) const { return a; } };"], `Box box; ${FLAGS} ${result("pick(box.same(flag)) * 10 + pick(box.same(small))")}`, 12n],
+    "a template gives back the enum it took": [[COLOR, ...picks("Color", "uint8"), "template <typename T> static T same(T a) { return a; }"], `Color c = GREEN; ${result("pick(same(c)) * 10 + pick(same(GREEN))")}`, 11n],
+    "a namespace's function on its own enum": [[], result("Far::reach(Far::NEAR) * 10 + Far::reach((uint8)1)"), 12n, ["namespace Far { enum Reach : uint8 { NEAR, AWAY }; static uint64 reach(Reach a) { return 1; } static uint64 reach(uint8 a) { return 2; } }"]],
+    "a constant named like an enumerator hides it": [["static constexpr uint64 HIGH = 5;", ...picks("Tone", "uint64")], result("pick(HIGH)"), 2n, ["enum Tone : uint8 { LOW, HIGH };"]],
+    "a parameter of an alias of an enum": [[COLOR, "typedef Color Hue;", ...picks("Hue", "uint8")], `Color c = GREEN; uint8 small = 1; ${result("pick(c) * 100 + pick(GREEN) * 10 + pick(small)")}`, 112n],
+    "an alias of a scoped enum beside a number": [[MODE, "typedef Mode Way;", ...picks("Mode", "uint64")], `Way w = Mode::B; ${result("pick(w)")}`, 1n],
+    "two enums of one name in two namespaces, each its own width": [picks("uint8", "uint64"), result("pick(Wide::LONG) * 10 + pick(Far::AWAY)"), 21n, ["namespace Far { enum Reach : uint8 { NEAR, AWAY }; }", "namespace Wide { enum Reach : uint64 { SHORT, LONG }; }"]],
+    "the same two namespaces, written the other way round": [picks("uint8", "uint64"), result("pick(Wide::LONG) * 10 + pick(Far::AWAY)"), 21n, ["namespace Wide { enum Reach : uint64 { SHORT, LONG }; }", "namespace Far { enum Reach : uint8 { NEAR, AWAY }; }"]],
+    "an unnamed enum's constant over a namespace's enumerator": [["enum { NEAR = 5 };", ...picks("uint8", "sint32", "uint64")], result("pick(Far::NEAR) * 10 + pick(NEAR)"), 12n, ["namespace Far { enum Reach : uint8 { NEAR, AWAY }; }"]],
+};
+
 const TABLES: Record<string, Rows> = {
     "a body written for one instance of a class template": INSTANCE_BODIES,
     "a helper of the contract": HELPERS,
@@ -355,6 +468,7 @@ const TABLES: Record<string, Rows> = {
     "a method by every argument": EVERY_ARGUMENT,
     "a method called by a sibling": SIBLINGS,
     "a value given for a class parameter": CLASS_ARGUMENTS,
+    "a bool, a bit or an enum given": SCALAR_KINDS,
     "an overload that calls another": BETWEEN,
     "a function and a template of one name": TEMPLATES,
     "definitions that share a line": ONE_LINE,
@@ -363,6 +477,7 @@ const TABLES: Record<string, Rows> = {
 
 const RECURSION = (cycle: string) => new RegExp(`recursion is not allowed in a contract: ${cycle}$`, "m");
 const DEFINED = (name: string, owner: string) => new RegExp(`'${name}' is already defined in struct '${owner}' with the same signature`);
+const CHOICE = (name: string) => new RegExp(`unsupported choice between the overloads of '${name}' — the TypeScript compiler does not implement this yet; build this contract with clang`);
 const NO_FIT = /no overload of 'pick' takes these arguments/;
 const NO_TAKE = /no overload of 'take' takes these arguments/;
 const NO_CONVERSION = (from: string, to: string) => new RegExp(`no conversion from '${from}' to '${to}'`);
@@ -438,9 +553,22 @@ const REFUSED_BY_BOTH: typeof REFUSED = {
     "an array of a struct for an array of another": [[PAIR, OTHER, "struct Box { uint64 kept; uint64 take(const Array<Other, 2>& a) const { return 7; } };"], `Box box; Array<Pair, 2> list; ${result("box.take(list)")}`, /no conversion from 'Array<Pair,#2>' to 'Array<Other,#2>'/],
     "a class template derived through its parameter, for another instance": [[HELD, WRAP, "struct Box { uint64 kept; uint64 take(const Holder<uint64>& h) const { return 7; } };"], `Box box; Wrap<uint8> wrap; ${result("box.take(wrap)")}`, /no conversion from 'Wrap<uint8>' to 'Holder</],
     "a uint128 remainder, which the class does not declare": [[TAKES_WIDE], `uint128 a(6, 9); uint128 b(0, 3); ${result("take(a % b)")}`, /an argument for 'uint128' has no address to pass/],
+    "a scoped enum for a number": [[MODE, ...picks("uint64")], result("pick(Mode::B) + 100"), NO_FIT],
+    "a number for an enum parameter": [[COLOR, ...picks("Color")], result("pick(1)"), NO_FIT],
+    "one enum for another's parameter": [[COLOR, SHADE, ...picks("Color")], `Shade s = LIGHT; ${result("pick(s)")}`, NO_FIT],
+    "a struct built from an enum, given a number": [[COLOR, "struct Wrap { uint64 kept; Wrap(Color c) { kept = 9; } };", "static uint64 pick(const Wrap& w) { return w.kept; }"], `uint8 small = 1; ${result("pick(small)")}`, NO_FIT],
+    "a struct built from a bool, given a bit": [["struct Wrap { uint64 kept; Wrap(bool b) { kept = 9; } };", "static uint64 pick(const Wrap& w) { return w.kept; }"], `${FLAGS} ${result("pick(one)")}`, NO_FIT],
+    "a struct built from a bit, given a bool": [["struct Wrap { uint64 kept; Wrap(bit b) { kept = 9; } };", "static uint64 pick(const Wrap& w) { return w.kept; }"], `${FLAGS} ${result("pick(flag)")}`, NO_FIT],
+    "a wide number for bool or uint8": [picks("bool", "uint8"), `${FLAGS} ${result("pick(big)")}`, CHOICE("pick")],
+    "bool for uint8 or uint64": [picks("uint8", "uint64"), `${FLAGS} ${result("pick(flag)")}`, CHOICE("pick")],
+    "a bit for uint8 or uint64": [picks("uint8", "uint64"), `${FLAGS} ${result("pick(one)")}`, CHOICE("pick")],
+    "a bool for a bit or a struct built from a bool": [["struct Wrap { uint64 kept; Wrap(bool b) { kept = 9; } };", "static uint64 pick(const Wrap& w) { return w.kept; }", "static uint64 pick(bit a) { return 2; }"], `${FLAGS} ${result("pick(flag)")}`, CHOICE("pick")],
+    "an enum for bool or a wide number": [[COLOR, ...picks("bool", "uint64")], `Color c = GREEN; ${result("pick(c)")}`, CHOICE("pick")],
+    "an enum of no fixed type for uint32 or uint64": [[PLAIN, ...picks("uint32", "uint64")], result("pick(P1)"), CHOICE("pick")],
+    "an unnamed enum's constant for uint8 or uint64": [["enum { LIMIT = 5 };", ...picks("uint8", "uint64")], result("pick(LIMIT)"), CHOICE("pick")],
+    "one of a bool and a bit, two methods": [[over("bool", "uint8")], `Over over; ${FLAGS} ${result("over.pick(flag ? flag : one)")}`, /ambiguous call to Over::pick/],
 };
 
-const CHOICE = (name: string) => new RegExp(`unsupported choice between the overloads of '${name}' — the TypeScript compiler does not implement this yet; build this contract with clang`);
 const WHICH = "struct Box { uint64 kept; uint64 which() { return 1; } uint64 which() const { return 2; } };";
 
 // valid C++ this compiler does not rank: it says so and names clang, and the clang build has to go through with the value pinned here.
@@ -457,6 +585,9 @@ const CLANG_ONLY: Record<string, [members: string[], body: string, message: RegE
     "an argument with no type to name, beside a template": [["static uint64 probe(uint64 a) { return 1; }", "template <typename T> static uint64 probe(T a) { return 2; }"], result("probe(nullptr)"), CHOICE("probe"), 2n],
     "a struct given for a number through its conversion function": [["struct Turn { uint64 a; uint64 b; operator uint64() const { return a + b; } };", "struct Box { uint64 kept; uint64 take(uint64 n) const { return n + 100; } };"], `Box box; Turn turn; turn.a = 5; turn.b = 7; ${result("box.take(turn)")}`, /unsupported conversion from class type to a scalar/, 112n],
     "a function and a template that also fixes a type": [["static uint64 probe(uint64 a, uint64 b) { return 1; }", "template <typename T> static uint64 probe(T a, uint8 b) { return 2; }"], `uint8 small = 5; ${result("probe(small, small)")}`, CHOICE("probe"), 2n],
+    "an enum built in place from a number": [[COLOR, "static uint64 take(Color a) { return a == GREEN ? 7 : 3; }"], result("take(Color(1))"), /unsupported call as value \[Color\(1\)\]/, 7n],
+    "an auto local from a method of a local object": [["struct Box { uint64 kept; bool yes() const { return true; } };"], `Box box; auto f = box.yes(); ${result("f ? 7 : 3")}`, /unsupported type deduction for auto local 'f'/, 7n],
+    "an enumerator named through the struct that holds its enum": [["struct Kit { enum Part : uint8 { BOLT, NUT }; uint64 kept; uint64 pick(Part a) const { return 1; } uint64 pick(uint8 a) const { return 2; } };"], `Kit kit; ${result("kit.pick(Kit::NUT) * 10 + kit.pick((uint8)1)")}`, /unknown identifier 'Kit::NUT'/, 12n],
 };
 
 const errorsOf = async (source: string) => (await compile(source)).diagnostics.filter((diagnostic) => diagnostic.severity === DiagnosticSeverity.ERROR).map((diagnostic) => diagnostic.message).join("\n");

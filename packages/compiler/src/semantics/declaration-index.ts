@@ -458,6 +458,7 @@ export function collectEnum(
     type: {
         name?: string;
         underlyingType?: TypeSpec;
+        isClass?: boolean;
         members: {
             name: string;
             value?: Expression;
@@ -469,6 +470,7 @@ export function collectEnum(
     if (type.name) {
         for (const key of scopedKeys(scopePrefix, type.name)) {
             programAnalysis.enumNames.add(key);
+            if (type.isClass) programAnalysis.scopedEnums.add(key);
         }
     }
     if (type.name && type.underlyingType?.kind === AstKind.NAME) {
@@ -481,6 +483,7 @@ export function collectEnum(
         registerScoped(programAnalysis.enumUnderlying, scopePrefix, type.name, underlyingType, barePolicy);
     }
     const enumType: TypeSpec = type.underlyingType ?? { kind: AstKind.NAME, name: "sint32" };
+    const owner: TypeSpec | null = type.name ? { kind: AstKind.NAME, name: `${scopePrefix}${type.name}` } : null;
     let next = 0n;
     for (const member of type.members) {
         const numericValue = member.value ? programAnalysis.evalConstBig(member.value, EMPTY_TEMPLATE_BINDINGS) : next;
@@ -498,6 +501,8 @@ export function collectEnum(
             programAnalysis.constexprType.delete(key);
             programAnalysis.enumConst.set(key, programAnalysis.normalizeConst(numericValue, enumType));
             programAnalysis.enumConstType.set(key, enumType);
+            if (owner) programAnalysis.enumOwner.set(key, owner);
+            else programAnalysis.enumOwner.delete(key);
             programAnalysis.constCache.delete(key);
         }
     }

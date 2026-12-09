@@ -10,9 +10,11 @@ import { raiseUnsupported } from "../../../semantics/unsupported";
 export const CONVERSION_RANK = {
     exact: 0,
     promotion: 1,
-    conversion: 2,
-    userDefined: 3,
-    none: 4,
+    // an enum to the int its own integer promotes to: a promotion, and a worse one than to that integer itself.
+    promotionPast: 2,
+    conversion: 3,
+    userDefined: 4,
+    none: 5,
 } as const;
 
 function scalarWidth(programAnalysis: ProgramAnalysis, type: TypeSpec): number | null {
@@ -27,9 +29,27 @@ function scalarWidth(programAnalysis: ProgramAnalysis, type: TypeSpec): number |
     return SCALAR_SIZE[storage.name] ?? SCALAR_SIZE[base] ?? null;
 }
 
-/** How well an argument type binds to a parameter type, by the ranking C++ uses. Expressed in width and signedness, so it holds for any scalar spelling. */
-export function conversionRank(programAnalysis: ProgramAnalysis, from: TypeSpec, to: TypeSpec): number {
+function isNamed(programAnalysis: ProgramAnalysis, type: TypeSpec, name: string): boolean {
+    const storage = programAnalysis.scalarStorageType(programAnalysis.derefType(type));
+
+    return storage.kind === AstKind.NAME && storage.name === name;
+}
+
+const BOOL: TypeSpec = { kind: AstKind.NAME, name: "bool" };
+
+// ponytail: two enums of one name in two scopes count as one enum, as two structs of one name do; compare declarations once a name carries its scope.
+const unscoped = (name: string): string => name.slice(name.lastIndexOf(":") + 1);
+
+/** How well an argument type binds to a parameter type, by the ranking C++ uses, or null when C++ has no implicit conversion between the two. Expressed in width and signedness, so it holds for any scalar spelling; bool and an enum are types of their own. */
+export function conversionRank(programAnalysis: ProgramAnalysis, from: TypeSpec, to: TypeSpec): number | null {
     const target = programAnalysis.derefType(to);
+    const fromEnum = programAnalysis.enumOf(from);
+    const toEnum = programAnalysis.enumOf(target);
+
+    // only the enum itself reaches an enum parameter, and a value of an `enum class` reaches nothing else.
+    if (toEnum) return fromEnum && unscoped(fromEnum.name) === unscoped(toEnum.name) ? CONVERSION_RANK.exact : null;
+    if (fromEnum?.scoped) return null;
+
     const fromWidth = scalarWidth(programAnalysis, from);
     const toWidth = scalarWidth(programAnalysis, target);
 
@@ -37,16 +57,25 @@ export function conversionRank(programAnalysis: ProgramAnalysis, from: TypeSpec,
         return CONVERSION_RANK.none;
     }
 
+    // `bit` is a class around a bool: a value becomes one through its constructor, and it becomes anything else through `operator bool`, where the conversion after that tells two such paths apart.
+    const fromBit = isNamed(programAnalysis, from, "bit");
+
+    if (isNamed(programAnalysis, target, "bit")) return fromBit ? CONVERSION_RANK.exact : CONVERSION_RANK.userDefined;
+    if (fromBit) return CONVERSION_RANK.userDefined + (conversionRank(programAnalysis, BOOL, target) ?? CONVERSION_RANK.conversion) / 8;
+
     const fromSigned = isSignedScalarType(from, programAnalysis);
     const toSigned = isSignedScalarType(target, programAnalysis);
+    const fromBool = isNamed(programAnalysis, from, "bool");
 
-    if (fromWidth === toWidth && fromSigned === toSigned) {
-        return CONVERSION_RANK.exact;
-    }
+    // bool is its own type: only a bool is one exactly, and anything else becomes one by a conversion.
+    if (isNamed(programAnalysis, target, "bool")) return fromBool ? CONVERSION_RANK.exact : CONVERSION_RANK.conversion;
+
+    // an integer of the parameter's width and sign is that integer; an enum is not, it promotes to the integer under it.
+    if (fromWidth === toWidth && fromSigned === toSigned && !fromBool) return fromEnum ? CONVERSION_RANK.promotion : CONVERSION_RANK.exact;
 
     // Integral promotion: anything narrower than int arrives as int.
     if (fromWidth < 4 && toWidth === 4 && toSigned) {
-        return CONVERSION_RANK.promotion;
+        return fromEnum ? CONVERSION_RANK.promotionPast : CONVERSION_RANK.promotion;
     }
 
     return CONVERSION_RANK.conversion;
@@ -83,7 +112,7 @@ export function constructorTakes(programAnalysis: ProgramAnalysis, classType: Ty
 
         if (programAnalysis.isAggregateType(from)) return programAnalysis.bindsAsClass(from, taken, templateBindings);
 
-        return !programAnalysis.isAggregateType(taken) && conversionRank(programAnalysis, from, taken) !== CONVERSION_RANK.none;
+        return !programAnalysis.isAggregateType(taken) && (conversionRank(programAnalysis, from, taken) ?? CONVERSION_RANK.none) < CONVERSION_RANK.userDefined;
     });
 }
 
@@ -139,7 +168,11 @@ export function overloadFit(programAnalysis: ProgramAnalysis, candidate: Overloa
 
             rank = CONVERSION_RANK.userDefined;
         } else {
-            rank = conversionRank(programAnalysis, argumentType, parameterType);
+            const ranked = conversionRank(programAnalysis, argumentType, parameterType);
+
+            if (ranked === null) return null;
+
+            rank = ranked;
         }
 
         if (rank === CONVERSION_RANK.none) fit.typed = false;

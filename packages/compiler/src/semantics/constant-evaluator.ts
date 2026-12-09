@@ -31,6 +31,19 @@ export function scalarStorageType(programAnalysis: ProgramAnalysis, type: TypeSp
     return programAnalysis.enumNames.has(normalized.name) ? { ...normalized, name: "sint32" } : normalized;
 }
 
+/** The enum a type names, through its aliases, and whether it is an `enum class`; null for any other type. */
+export function enumOf(programAnalysis: ProgramAnalysis, type: TypeSpec): { name: string; scoped: boolean } | null {
+    let named = programAnalysis.derefType(type);
+    for (let depth = 0; depth < 8 && named.kind === AstKind.NAME && !programAnalysis.enumNames.has(named.name); depth++) {
+        const aliased = programAnalysis.typedefs.get(named.name);
+        if (!aliased) break;
+        named = programAnalysis.derefType(aliased);
+    }
+    if (named.kind !== AstKind.NAME) return null;
+    const key = scopedLookupKeys(named.name).find((candidate) => programAnalysis.enumNames.has(candidate));
+    return key === undefined ? null : { name: named.name, scoped: programAnalysis.scopedEnums.has(key) };
+}
+
 export function normalizeConst(programAnalysis: ProgramAnalysis, value: bigint, type: TypeSpec): bigint {
     const storageType = programAnalysis.scalarStorageType(type);
     if (storageType.kind !== AstKind.NAME) return value;

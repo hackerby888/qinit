@@ -70,6 +70,8 @@ export class ProgramAnalysis {
     enumUnderlying: Map<string, TypeSpec> = new Map(); // enum type name → declared underlying scalar type
     enumConstType: Map<string, TypeSpec> = new Map(); // enumerator name → its enum/underlying scalar type
     enumNames: Set<string> = new Set(); // every named enum type, for type-name resolution checks
+    enumOwner: Map<string, TypeSpec> = new Map(); // enumerator name → the named enum it is a value of
+    scopedEnums: Set<string> = new Set(); // every `enum class`: its values convert to nothing but itself
     templateMethods: Map<string, Map<string, FunctionTemplateDecl>> = new Map(); // Class → method → out-of-class def
     methodsByDeclaration: Map<StructDecl, Map<string, FunctionTemplateDecl>> = new Map(); // the same methods, under the class that declared them, so two classes sharing a name do not share a table
     methodBodies: Map<string, Map<string, FunctionTemplateDecl[]>> = new Map(); // class → method name → every body of that name in the order written, which is what an overloaded call is resolved from; a class template's inline bodies are read from the instance instead
@@ -142,6 +144,7 @@ export class ProgramAnalysis {
         type: {
             name?: string;
             underlyingType?: TypeSpec;
+            isClass?: boolean;
             members: {
                 name: string;
                 value?: Expression;
@@ -163,6 +166,9 @@ export class ProgramAnalysis {
     }
     scalarStorageType(type: TypeSpec): TypeSpec {
         return constantEvaluator.scalarStorageType(this, type);
+    }
+    enumOf(type: TypeSpec): { name: string; scoped: boolean } | null {
+        return constantEvaluator.enumOf(this, type);
     }
     normalizeConst(value: bigint, type: TypeSpec): bigint {
         return constantEvaluator.normalizeConst(this, value, type);

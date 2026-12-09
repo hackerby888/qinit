@@ -29,6 +29,8 @@ export interface LibrarySymbolIndex {
     enumUnderlying: Map<string, TypeSpec>;
     enumConstType: Map<string, TypeSpec>;
     enumNames: Set<string>;
+    enumOwner: Map<string, TypeSpec>;
+    scopedEnums: Set<string>;
     templateMethods: Map<string, Map<string, FunctionTemplateDecl>>;
     methodBodies: Map<string, Map<string, FunctionTemplateDecl[]>>;
     methodBodiesForInstance: Map<string, Map<string, FunctionTemplateDecl[]>>;
@@ -68,6 +70,8 @@ export function registerLibraryMetadata(programAnalysis: ProgramAnalysis, librar
     for (const [typeName, enumUnderlyingType] of libraryTypes.enumUnderlying) programAnalysis.enumUnderlying.set(typeName, enumUnderlyingType);
     for (const [typeName, enumValueType] of libraryTypes.enumConstType) programAnalysis.enumConstType.set(typeName, enumValueType);
     for (const enumName of libraryTypes.enumNames) programAnalysis.enumNames.add(enumName);
+    for (const [enumeratorName, enumType] of libraryTypes.enumOwner) programAnalysis.enumOwner.set(enumeratorName, enumType);
+    for (const enumName of libraryTypes.scopedEnums) programAnalysis.scopedEnums.add(enumName);
     for (const [className, methodsByName] of libraryTypes.templateMethods) programAnalysis.templateMethods.set(className, new Map(methodsByName));
     // copied down to the lists: a contract adds its own bodies to a class the cached library shares with every other build.
     for (const [className, bodies] of libraryTypes.methodBodies) programAnalysis.methodBodies.set(className, new Map([...bodies].map(([name, kept]) => [name, [...kept]])));
@@ -190,6 +194,8 @@ export function indexLibraryDeclarations(declarations: Declaration[], inheritedN
         enumUnderlying: programAnalysis.enumUnderlying,
         enumConstType: programAnalysis.enumConstType,
         enumNames: programAnalysis.enumNames,
+        enumOwner: programAnalysis.enumOwner,
+        scopedEnums: programAnalysis.scopedEnums,
         templateMethods: programAnalysis.templateMethods,
         methodBodies: programAnalysis.methodBodies,
         methodBodiesForInstance: programAnalysis.methodBodiesForInstance,

@@ -9,7 +9,7 @@ import { firstInfidelitySince } from "../../../semantics/analysis-diagnostics";
 import type { TypeSpec, Expression, FunctionTemplateDecl, ParamDecl } from "../../../ast";
 import * as watIr from "../wat-ir";
 import { chooseMethod } from "./overload-ranking";
-import { methodReturnType } from "../expressions/conversions";
+import { deducedArgumentType, methodReturnType } from "../expressions/conversions";
 import { parsedAggregateLayout } from "./qpi";
 import { aheadOfExpression, callThenWriteBacks, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
 // Compiling instantiated container methods from the real qpi.h bodies: references and aggregates pass by address (i32), scalars by value (i64).
@@ -219,20 +219,6 @@ export function emitTemplateMethod(
     const tail = cm.retKind === WatNodeType.I64 ? ["    (i64.const 0)"] : cm.retKind === WatNodeType.I32 ? ["    (i32.const 0)"] : [];
     return [header, ...localDecls, ...context.lines, ...tail, "  )"].join("\n");
 }
-/** The scalar type name for a width and signedness, as the usual arithmetic conversions give it. */
-const SCALAR_TYPE_BY_SHAPE: Record<string, string> = {
-    "1s": "sint8",
-    "1u": "uint8",
-    "2s": "sint16",
-    "2u": "uint16",
-    "4s": "sint32",
-    "4u": "uint32",
-    "8s": "sint64",
-    "8u": "uint64",
-    "16s": "uint128",
-    "16u": "uint128",
-};
-
 /** The type a member template deduces `T` from for one argument. An rvalue has a type too, so a
  *  computed expression asks scalarTypeInfo rather than going unbound and making sizeof(T) 1. */
 export function deduceMethodArgumentType(context: FunctionEmissionContext, argument: Expression): TypeSpec | null {
@@ -266,9 +252,7 @@ export function deduceMethodArgumentType(context: FunctionEmissionContext, argum
     // a class value with no address yet (`a + b` through an overloaded operator, a cast, an arm of `?:`) is typed from its shape, ahead of the scalar rules that would call it a number.
     const operand = context.lowering.classOperandType(context, argument);
     if (operand) return operand;
-    const scalar = context.lowering.scalarTypeInfo(context, argument);
-    const name = scalar ? SCALAR_TYPE_BY_SHAPE[`${scalar.width}${scalar.unsigned ? "u" : "s"}`] : undefined;
-    return name ? { kind: AstKind.NAME, name } : null;
+    return deducedArgumentType(context, argument);
 }
 
 // Build a call using the compiled method's concrete parameter types.

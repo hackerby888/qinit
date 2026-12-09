@@ -174,6 +174,8 @@ export function isUnsignedExpr(context: FunctionEmissionContext, expression: Exp
 export interface ScalarInfo {
     width: number;
     unsigned: boolean;
+    // what the value is beyond its width: `bool`, or the enum it is a value of. Arithmetic gives an integer and drops it.
+    own?: string;
 }
 // what the C++ typing rules cannot decide from the expression alone. A null from `untypedOperand` makes the enclosing expression untyped.
 export interface ScalarLeaves {
@@ -293,7 +295,7 @@ function promoteInfoOf(expression: Expression, leaves: ScalarLeaves): ScalarInfo
     const info = scalarInfoOf(expression, leaves) ?? leaves.untypedOperand(expression);
     if (!info) return null;
     if (info.width < 4) return { width: 4, unsigned: false };
-    return info;
+    return info.own ? { width: info.width, unsigned: info.unsigned } : info;
 }
 function usualConversionOf(left: Expression, right: Expression, leaves: ScalarLeaves): ScalarInfo | null {
     const leftInfo = promoteInfoOf(left, leaves);
@@ -311,27 +313,27 @@ const SCALAR_NAME_BY_WIDTH: Record<number, [signed: string, unsigned: string]> =
     4: ["sint32", "uint32"],
     8: ["sint64", "uint64"],
 };
-type ValueInfo = ScalarInfo & { bool?: boolean };
+const BOOL_VALUE: ScalarInfo = { width: 1, unsigned: true, own: "bool" };
 // the outermost expression is not promoted: a comparison stays bool and a ternary over two arms of one type keeps that type.
-function valueInfoOf(expression: Expression, leaves: ScalarLeaves): ValueInfo | null {
+function valueInfoOf(expression: Expression, leaves: ScalarLeaves): ScalarInfo | null {
     switch (expression.kind) {
         case AstKind.PAREN:
             return valueInfoOf(expression.expression, leaves);
         case AstKind.C_CAST:
         case AstKind.STATIC_CAST:
-            if (expression.type?.kind === AstKind.NAME && expression.type.name === "bool") return { width: 1, unsigned: true, bool: true };
-            return scalarInfoOf(expression, leaves);
+            // a cast gives the type it names, so bool and an enum stay what they are.
+            return (expression.type ? scalarStorageInfo(leaves.programAnalysis, expression.type) : null) ?? scalarInfoOf(expression, leaves);
         case AstKind.BINARY_OP:
-            return BOOLEAN_OPERATORS.includes(expression.operator) ? { width: 1, unsigned: true, bool: true } : scalarInfoOf(expression, leaves);
+            return BOOLEAN_OPERATORS.includes(expression.operator) ? BOOL_VALUE : scalarInfoOf(expression, leaves);
         case AstKind.UNARY_OP:
-            return expression.operator === UnaryOp.LOGICAL_NOT ? { width: 1, unsigned: true, bool: true } : scalarInfoOf(expression, leaves);
+            return expression.operator === UnaryOp.LOGICAL_NOT ? BOOL_VALUE : scalarInfoOf(expression, leaves);
         case AstKind.BOOL_LITERAL:
-            return { width: 1, unsigned: true, bool: true };
+            return BOOL_VALUE;
         case AstKind.TERNARY: {
             const thenInfo = valueInfoOf(expression.then, leaves);
             const elseInfo = valueInfoOf(expression.else_, leaves);
             const sameType =
-                thenInfo && elseInfo && thenInfo.width === elseInfo.width && thenInfo.unsigned === elseInfo.unsigned && !thenInfo.bool === !elseInfo.bool;
+                thenInfo && elseInfo && thenInfo.width === elseInfo.width && thenInfo.unsigned === elseInfo.unsigned && thenInfo.own === elseInfo.own;
             return sameType ? thenInfo : scalarInfoOf(expression, leaves);
         }
         default:
@@ -342,8 +344,7 @@ function valueInfoOf(expression: Expression, leaves: ScalarLeaves): ValueInfo | 
 export function valueTypeName(expression: Expression, leaves: ScalarLeaves): string | null {
     const info = valueInfoOf(expression, leaves);
     if (!info) return null;
-    if (info.bool) return "bool";
-    return SCALAR_NAME_BY_WIDTH[info.width]?.[info.unsigned ? 1 : 0] ?? null;
+    return info.own ?? SCALAR_NAME_BY_WIDTH[info.width]?.[info.unsigned ? 1 : 0] ?? null;
 }
 // what a template parameter or an overload sees for one argument: a variable gives its declared type, any other expression its own unpromoted type.
 export function deducedArgumentType(context: FunctionEmissionContext, argument: Expression): TypeSpec | null {
@@ -465,7 +466,8 @@ const INT_TYPE: TypeSpec = { kind: AstKind.NAME, name: "int" };
 function scopedConstantType(context: FunctionEmissionContext, name: string): TypeSpec | null {
     const programAnalysis = context.programAnalysis;
     for (const key of unqualifiedLookupKeys(name, { sourceNamespace: context.sourceNamespace, usingNamespaces: context.usingNamespaces ?? [] })) {
-        const direct = programAnalysis.constexprType.get(key) ?? programAnalysis.enumConstType.get(key);
+        // an enumerator is a value of its enum; one of an unnamed enum is the integer under it.
+        const direct = programAnalysis.constexprType.get(key) ?? programAnalysis.enumOwner.get(key) ?? programAnalysis.enumConstType.get(key);
         if (direct) return direct;
         const separator = key.lastIndexOf("::");
         const member = name.includes("::") && separator > 0 ? staticMemberType(context, { kind: AstKind.NAME, name: key.slice(0, separator) }, key.slice(separator + 2)) : null;
@@ -491,7 +493,9 @@ export function scalarStorageInfo(programAnalysis: ProgramAnalysis, type: TypeSp
     // a typedef such as uint64_t names its scalar only once the alias is followed
     const resolvedType = programAnalysis.scalarStorageType(resolveAliasType(programAnalysis, programAnalysis.derefType(type)));
     const byteWidth = resolvedType.kind === AstKind.NAME ? SCALAR_SIZE[resolvedType.name] : undefined;
-    return byteWidth ? { width: byteWidth, unsigned: unsignedScalar(resolvedType) } : null;
+    if (!byteWidth) return null;
+    const own = programAnalysis.enumOf(type)?.name ?? (resolvedType.kind === AstKind.NAME && (resolvedType.name === "bool" || resolvedType.name === "bit") ? resolvedType.name : undefined);
+    return own ? { width: byteWidth, unsigned: unsignedScalar(resolvedType), own } : { width: byteWidth, unsigned: unsignedScalar(resolvedType) };
 }
 const declaredScalar = (programAnalysis: ProgramAnalysis, type: TypeSpec | null | undefined): ScalarInfo | null => {
     const info = type ? scalarStorageInfo(programAnalysis, type) : null;
@@ -520,7 +524,7 @@ function ownParameterReturn(
     });
     const argument = position >= 0 ? expression.callArguments?.[position] : undefined;
     const deduced = argument ? valueInfoOf(argument, contextLeaves(context)) : null;
-    return deduced && deduced.width <= 8 ? { width: deduced.width, unsigned: deduced.unsigned } : null;
+    return deduced && deduced.width <= 8 ? deduced : null;
 }
 // what `ownerType::method(...)` gives this call.
 function methodCallInfo(context: FunctionEmissionContext, ownerType: TypeSpec | null | undefined, method: string, expression: Expression, ranked = false): ScalarInfo | null {
