@@ -335,10 +335,6 @@ export function registerTopLevelDeclarations(
                 // first definition wins (skip explicit specializations like HashFunction<m256i>)
                 const minto = programAnalysis.templateMethods.get(cls)!;
                 const makey = `${method}/${(fn.functionParameters ?? (fn as any).params ?? []).length}`;
-                // a second definition of one name and arity is an overload, kept beside the first so a call can be matched to it by its argument types.
-                if (minto.has(makey) && minto.get(makey) !== methodDefinition && methodDefinition.params.length > 0) {
-                    minto.set(`${makey}+${[...minto.keys()].filter((key) => key.startsWith(`${makey}+`)).length + 1}`, methodDefinition);
-                }
                 if (!minto.has(makey)) minto.set(makey, methodDefinition);
                 if (!minto.has(method)) minto.set(method, methodDefinition);
             } else if (sep < 0 && declaration.kind === AstKind.FUNCTION && (declaration as FunctionDecl).body) {

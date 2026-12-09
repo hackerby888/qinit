@@ -192,9 +192,8 @@ function proxyOverload(
     method: string,
     callArguments: Expression[],
 ): FunctionTemplateDecl | undefined {
-    const arityKey = `${method}/${callArguments.length}`;
-    const methods = [proxyClass, "QpiContextProposalFunctionCall"].map((owner) => context.programAnalysis.templateMethods.get(owner)).find((owned) => owned?.has(arityKey));
-    const candidates = methods ? [...methods].filter(([key]) => key === arityKey || key.startsWith(`${arityKey}+`)).map(([, definition]) => definition) : [];
+    const takesTheCount = (definition: FunctionTemplateDecl) => (definition.functionParameters ?? []).length === callArguments.length;
+    const candidates = [proxyClass, "QpiContextProposalFunctionCall"].map((owner) => (context.programAnalysis.methodBodies.get(owner)?.get(method) ?? []).filter(takesTheCount)).find((bodies) => bodies.length) ?? [];
     if (candidates.length < 2) return undefined;
 
     const bind = proxyBindings(pvType);
