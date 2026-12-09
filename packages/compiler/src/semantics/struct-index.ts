@@ -3,7 +3,7 @@ import { EMPTY_TEMPLATE_BINDINGS, TemplateBindings } from "./types";
 import type { TypeSpec, Declaration, StructDecl, FunctionDecl, FunctionTemplateDecl, VariableDecl } from "../ast";
 import type { ProgramAnalysis } from "./program-analysis";
 import { raiseUnsupported } from "./unsupported";
-import { followScopedTypedef, noteIndistinctMethod, registerScoped } from "./declaration-index";
+import { followScopedTypedef, keepMethodBody, noteIndistinctMethod, registerScoped } from "./declaration-index";
 
 export function collectNested(programAnalysis: ProgramAnalysis, contract: StructDecl): void {
     // The contract's nesting lands here, after registration. Anything cached from a layout that ran
@@ -135,6 +135,7 @@ export function captureStructMethods(programAnalysis: ProgramAnalysis, structDec
         const typedKey = functionParameters[0] ? `${akey}@${programAnalysis.typeKey(programAnalysis.derefType(functionParameters[0].type))}` : null;
 
         for (const cls of names) {
+            keepMethodBody(programAnalysis.methodBodies, cls, fn.name, def);
             if (!programAnalysis.templateMethods.has(cls)) programAnalysis.templateMethods.set(cls, new Map());
             const into = programAnalysis.templateMethods.get(cls)!;
             if (typedKey) into.set(typedKey, def);
@@ -142,6 +143,7 @@ export function captureStructMethods(programAnalysis: ProgramAnalysis, structDec
             if (!into.has(fn.name)) into.set(fn.name, def);
         }
 
+        keepMethodBody(programAnalysis.methodBodiesByDeclaration, structDeclaration, fn.name, def);
         // The same entries under the declaration itself: the name-keyed table is first-writer-wins, so a class a qpi type already named would lose its bodies.
         if (!programAnalysis.methodsByDeclaration.has(structDeclaration)) programAnalysis.methodsByDeclaration.set(structDeclaration, new Map());
         const owned = programAnalysis.methodsByDeclaration.get(structDeclaration)!;

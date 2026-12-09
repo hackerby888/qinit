@@ -192,6 +192,8 @@ export function registerTopLevelDeclarations(
                         span: fn.span,
                     };
                     programAnalysis.namespaceContexts.set(def, lookupContext);
+                    keepMethodBody(programAnalysis.methodBodies, structDeclaration.name, fn.name, def);
+                    keepMethodBody(programAnalysis.methodBodiesByDeclaration, structDeclaration, fn.name, def);
                     // overloads (isValid() vs static isValid(y,m,d,...)) are additionally keyed by arity so an arity-aware lookup picks the right one;
                     const akey = `${fn.name}/${(fn.params ?? []).length}`;
                     if (fn.params[0]) into.set(`${akey}@${programAnalysis.typeKey(programAnalysis.derefType(fn.params[0].type))}`, def);
@@ -320,6 +322,11 @@ export function registerTopLevelDeclarations(
                               span: fn.span,
                           };
                 programAnalysis.namespaceContexts.set(methodDefinition, lookupContext);
+                // a body written for one instance of a class template (`HashFunction<m256i>::hash`) is found by that instance's key, not offered to every instance.
+                if (methodDefinition.params.length > 0 || !programAnalysis.templates.has(cls)) keepMethodBody(programAnalysis.methodBodies, cls, method, methodDefinition);
+                // beside the bodies its struct holds inline, or a call would be settled among those alone.
+                const declaredIn = programAnalysis.globalStructs.get(owner) ?? programAnalysis.globalStructs.get(cls);
+                if (declaredIn) keepMethodBody(programAnalysis.methodBodiesByDeclaration, declaredIn, method, methodDefinition);
                 if (!programAnalysis.templateMethods.has(cls)) programAnalysis.templateMethods.set(cls, new Map());
                 // first definition wins (skip explicit specializations like HashFunction<m256i>)
                 const minto = programAnalysis.templateMethods.get(cls)!;
@@ -391,6 +398,16 @@ export function collectConstants(programAnalysis: ProgramAnalysis, members: Decl
         if (member.kind === AstKind.VARIABLE) programAnalysis.collectConstant(member as VariableDecl);
         else if (member.kind === AstKind.ENUM) programAnalysis.collectEnum(member as any);
     }
+}
+
+/** Keeps a body beside every other body of its name in one class, in the order they are written. */
+export function keepMethodBody<Owner>(table: Map<Owner, Map<string, FunctionTemplateDecl[]>>, owner: Owner, name: string, definition: FunctionTemplateDecl): void {
+    let bodies = table.get(owner);
+    if (!bodies) table.set(owner, (bodies = new Map()));
+
+    const kept = bodies.get(name);
+    if (kept) kept.push(definition);
+    else bodies.set(name, [definition]);
 }
 
 // the method tables key on name, arity and first parameter type, so two bodies alike in all three (a const and a non-const twin, or overloads that part later) answer to one key.

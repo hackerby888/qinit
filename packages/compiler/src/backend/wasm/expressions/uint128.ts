@@ -108,22 +108,13 @@ export function constructU128(context: FunctionEmissionContext, callArguments: E
     context.lines.push(`    ${compiled.call}`);
     return destination;
 }
-export function u128ConstructorExpr(expression: Expression): Expression {
-    return {
-        kind: AstKind.CALL,
-        callee: { kind: AstKind.IDENTIFIER, name: "uint128_t", span: expression.span },
-        callArguments: [expression],
-        span: expression.span,
-    };
-}
 export function sourceU128Result(
     context: FunctionEmissionContext,
     method: string,
     self: watIr.WatNode,
     callArguments: Expression[],
-    paramTypeKey?: string,
 ): watIr.WatNode {
-    const compiled = context.lowering.callCompiled(context, U128_CLASS, method, watIr.serializeWatNode(self), callArguments, paramTypeKey);
+    const compiled = context.lowering.callCompiled(context, U128_CLASS, method, watIr.serializeWatNode(self), callArguments);
     if (!compiled) throw new Error(`authoritative uint128_t::${method} could not be lowered`);
     const result = compiledCallResult(context, compiled, `uint128_t::${method}`);
     if (!result) throw new Error(`void uint128_t::${method} used as a value`);
@@ -222,16 +213,8 @@ export function lowerUint128Expression(context: FunctionEmissionContext, express
             : null;
         if (method) {
             const left = lowerUint128Expression(context, expression.left);
-            const scalarRight = !isU128Expr(context, expression.right);
-            // Use scalar overloads only for `& int` and `>> unsigned int`; promote the rest.
-            const key =
-                scalarRight && expression.operator === BinaryOp.BITWISE_AND
-                    ? "int"
-                    : scalarRight && expression.operator === BinaryOp.SHIFT_RIGHT
-                      ? "unsigned int"
-                      : "uint128_t";
-            const right = key === "uint128_t" && scalarRight ? u128ConstructorExpr(expression.right) : expression.right;
-            return sourceU128Result(context, method, left, [right], key);
+            // a scalar on the right goes to the overload that takes one, or is built into a uint128 by the call, whichever the class declares.
+            return sourceU128Result(context, method, left, [expression.right]);
         }
     }
     return constructU128(context, [expression]);

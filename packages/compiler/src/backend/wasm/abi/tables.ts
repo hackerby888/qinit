@@ -54,6 +54,9 @@ export const C_SCALAR_NAMES = new Set([
 export const MATH_INTRINSIC_NAMES = new Set(["div", "sdiv", "mod", "min", "max", "abs", "sadd", "ssub", "smul"]);
 // Platform free-function namespaces whose bodies must lower without fidelity diagnostics — QPI::div, math_lib::max; context methods come from wrapper bodies.
 export const AUTHORITATIVE_NAMESPACES = new Set(["QPI", "math_lib"]);
+
+// id and m256i declare their copies over x86 intrinsics and memcpy, which have no wasm32 lowering; a copy of one is its bytes.
+export const INTRINSIC_CLASSES: ReadonlySet<string> = new Set(["m256i", "id"]);
 /** True when a qualified symbol lives under an authoritative platform namespace (QPI::div, math_lib::max). */
 export function isAuthoritativeSymbol(qualifiedName: string): boolean {
     const sep = qualifiedName.indexOf("::");

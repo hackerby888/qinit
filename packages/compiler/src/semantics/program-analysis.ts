@@ -11,6 +11,7 @@ import {
     TemplateBindings,
     FieldLayout,
     NamespaceLookupContext,
+    MethodChooser,
     ResolvedSourceMethod,
 } from "./types";
 import type { TypeSpec, Expression, Declaration, StructDecl, FunctionDecl, FunctionTemplateDecl, VariableDecl, Span } from "../ast";
@@ -71,6 +72,8 @@ export class ProgramAnalysis {
     enumNames: Set<string> = new Set(); // every named enum type, for type-name resolution checks
     templateMethods: Map<string, Map<string, FunctionTemplateDecl>> = new Map(); // Class → method → out-of-class def
     methodsByDeclaration: Map<StructDecl, Map<string, FunctionTemplateDecl>> = new Map(); // the same methods, under the class that declared them, so two classes sharing a name do not share a table
+    methodBodies: Map<string, Map<string, FunctionTemplateDecl[]>> = new Map(); // class → method name → every body of that name in the order written, which is what an overloaded call is resolved from; a class template's inline bodies are read from the instance instead
+    methodBodiesByDeclaration: Map<StructDecl, Map<string, FunctionTemplateDecl[]>> = new Map(); // the same bodies under the class that declared them
     indistinctMethods: Set<FunctionTemplateDecl> = new Set(); // methods of one class that share a name, an arity and a first parameter type, which is all the lookup keys on
     declarationIds: Map<object, number> = new Map(); // stable per-declaration id, so an instantiation cache key names one class or one function body and not every one spelled alike
     compiledMethods: Map<string, CompiledMethod> = new Map(); // instantiation cache key → compiled method
@@ -464,16 +467,9 @@ export class ProgramAnalysis {
         ownerTemplateArguments: TypeSpec[],
         methodName: string,
         methodArgumentCount?: number,
-        parameterTypeDiscriminator?: string,
+        choose?: MethodChooser,
     ): ResolvedSourceMethod | null {
-        return functionIndex.resolveSourceMethodDefinition(
-            this,
-            ownerTypeName,
-            ownerTemplateArguments,
-            methodName,
-            methodArgumentCount,
-            parameterTypeDiscriminator,
-        );
+        return functionIndex.resolveSourceMethodDefinition(this, ownerTypeName, ownerTemplateArguments, methodName, methodArgumentCount, choose);
     }
     buildMethodSpecializationKey(
         methodName: string,
@@ -482,9 +478,6 @@ export class ProgramAnalysis {
         ownerBindings: TemplateBindings,
     ): string | undefined {
         return functionIndex.buildMethodSpecializationKey(this, methodName, methodArgumentCount, ownerTemplateArguments, ownerBindings);
-    }
-    buildMethodOverloadKey(methodName: string, methodArgumentCount: number | undefined, parameterTypeDiscriminator: string | undefined): string | undefined {
-        return functionIndex.buildMethodOverloadKey(methodName, methodArgumentCount, parameterTypeDiscriminator);
     }
     warn(message: string, at: number | Span): void {
         return analysisDiagnostics.warn(this, message, at);

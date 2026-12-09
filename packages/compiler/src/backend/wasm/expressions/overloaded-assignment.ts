@@ -3,9 +3,7 @@ import type { TypeSpec } from "../../../ast";
 import { EMPTY_TEMPLATE_BINDINGS, type FunctionEmissionContext } from "../types";
 import type { AssignmentExpression, AssignmentTarget } from "./assignment-types";
 import { concreteType, operatorOwner } from "./operator-overload";
-
-// id and m256i declare operator= over x86 intrinsics, which have no wasm32 lowering; the byte-wise substitution used for their comparisons covers assignment.
-const INTRINSIC_CLASSES: ReadonlySet<string> = new Set(["m256i", "id"]);
+import { INTRINSIC_CLASSES } from "../abi/tables";
 
 function unqualifiedName(name: string): string {
     const separator = name.lastIndexOf("::");

@@ -3,13 +3,13 @@ import { getFunctionLoweringServices } from "../functions/function-lowering-regi
 import { emitScalarLoad, addrIr, isSignedScalarType } from "../memory/memory-operations";
 import { constQualifiedTarget, isStateAccessor, rejectMutatingCallOnReadOnly } from "../memory/address-resolution";
 import { TemplateBindings, CompiledMethod, FieldLayout, FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
+import type { ResolvedSourceMethod } from "../../../semantics/types";
 import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { firstInfidelitySince } from "../../../semantics/analysis-diagnostics";
 import type { TypeSpec, Expression, FunctionTemplateDecl, ParamDecl } from "../../../ast";
 import * as watIr from "../wat-ir";
-import { CONVERSION_RANK, conversionRank, integerLiteralType } from "./overload-ranking";
+import { chooseMethod } from "./overload-ranking";
 import { parsedAggregateLayout } from "./qpi";
-import { deducedArgumentType } from "../expressions/conversions";
 import { aheadOfExpression, callThenWriteBacks, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
 // Compiling instantiated container methods from the real qpi.h bodies: references and aggregates pass by address (i32), scalars by value (i64).
 export function classifyMethodParam(
@@ -49,31 +49,27 @@ export function compileContainerMethod(
     },
     methodName: string,
     methodArgumentCount?: number,
-    parameterTypeDiscriminator?: string,
     resolveMethodArgumentTypes?: () => Array<TypeSpec | null>,
     explicitTemplateArgs: TypeSpec[] = [],
 ): CompiledMethod | null {
     const explicitTemplateKey = explicitTemplateArgs.map((argument) => programAnalysis.typeKeyOf(argument)).join(",");
     const baseInstanceKey = methodTypeKey(type, programAnalysis);
     const explicitTemplateSuffix = explicitTemplateKey ? `<${explicitTemplateKey}>` : "";
-    const baseCacheKey = `${baseInstanceKey}::${methodName}/${methodArgumentCount ?? "?"}${parameterTypeDiscriminator ? `@${parameterTypeDiscriminator}` : ""}${explicitTemplateSuffix}`;
+    const baseCacheKey = `${baseInstanceKey}::${methodName}/${methodArgumentCount ?? "?"}${explicitTemplateSuffix}`;
     const cachedTemplateMethod = programAnalysis.compiledMethods.get(baseCacheKey);
     if (cachedTemplateMethod) return cachedTemplateMethod;
     // Specialization-aware: body + bindings come from matched template instance (primary or partial specialization)
-    const resolvedMethod = programAnalysis.resolveSourceMethodDefinition(
-        type.name,
-        type.callArguments,
-        methodName,
-        methodArgumentCount,
-        parameterTypeDiscriminator,
-    );
+    const choose = resolveMethodArgumentTypes && ((candidates: ResolvedSourceMethod[]) => chooseMethod(programAnalysis, `${type.name}::${methodName}`, candidates, resolveMethodArgumentTypes(), explicitTemplateArgs));
+    const resolvedMethod = programAnalysis.resolveSourceMethodDefinition(type.name, type.callArguments, methodName, methodArgumentCount, choose);
     if (!resolvedMethod || !resolvedMethod.definition.body) return null;
     const definition = resolvedMethod.definition;
     const resolvedMethodArgumentTypes = resolvedMethod.requiresMethodTemplateInference ? (resolveMethodArgumentTypes?.() ?? []) : [];
     const methodTemplateTypeKey = resolvedMethod.requiresMethodTemplateInference
         ? resolvedMethodArgumentTypes.map((argumentType) => (argumentType ? programAnalysis.typeKeyOf(argumentType) : "?")).join(",")
         : "";
-    const cacheKey = `${baseCacheKey}${methodTemplateTypeKey ? `#${methodTemplateTypeKey}` : ""}`;
+    // the name and the count do not name one of several bodies that take the count, so the body itself is in the key and the plain key is left unwritten.
+    const bodyKey = resolvedMethod.overloaded ? `@b${programAnalysis.declarationId(definition.body!)}` : "";
+    const cacheKey = `${baseCacheKey}${bodyKey}${methodTemplateTypeKey ? `#${methodTemplateTypeKey}` : ""}`;
     const cached = programAnalysis.compiledMethods.get(cacheKey);
     if (cached) return cached;
     let ownerBindings = resolvedMethod.ownerBindings;
@@ -222,98 +218,6 @@ export function emitTemplateMethod(
     const tail = cm.retKind === WatNodeType.I64 ? ["    (i64.const 0)"] : cm.retKind === WatNodeType.I32 ? ["    (i32.const 0)"] : [];
     return [header, ...localDecls, ...context.lines, ...tail, "  )"].join("\n");
 }
-// The class an argument names in the source: `Type{...}` and `Type(args)` say what they build without being lowered, so an overload is picked before emission.
-function syntacticArgumentType(context: FunctionEmissionContext, argument: Expression): TypeSpec | null {
-    if (argument.kind === AstKind.CONSTRUCT) {
-        return context.programAnalysis.derefType(argument.type);
-    }
-
-    if (argument.kind === AstKind.CALL && argument.callee.kind === AstKind.IDENTIFIER) {
-        const named: TypeSpec = { kind: AstKind.NAME, name: argument.callee.name };
-        if (context.programAnalysis.isAggregateType(named)) return named;
-    }
-
-    return null;
-}
-
-/** Tell same-arity overloads apart by their first parameter's type, as C++ does; only a class with more than one candidate pays to resolve the argument. */
-function overloadDiscriminator(
-    context: FunctionEmissionContext,
-    type: TypeSpec & {
-        kind: AstKind.TEMPLATE_INSTANCE;
-    },
-    method: string,
-    callArguments: Expression[],
-    bind: TemplateBindings,
-): string | undefined {
-    const declaration = context.programAnalysis.structByName(type.name, bind);
-    const methods = declaration ? context.programAnalysis.methodsByDeclaration.get(declaration) : undefined;
-
-    if (!methods || !callArguments[0]) {
-        return undefined;
-    }
-
-    const prefix = `${method}/${callArguments.length}@`;
-    const candidates = [...methods.keys()].filter((key) => key.startsWith(prefix));
-
-    if (candidates.length < 2) {
-        return undefined;
-    }
-
-    // a literal is ranked below; any other scalar argument, a local included, has a type of its own to match on.
-    const argumentType =
-        syntacticArgumentType(context, callArguments[0]) ??
-        context.lowering.inspectExpressionAddress(context, callArguments[0])?.type ??
-        (integerLiteralType(callArguments[0]) ? undefined : deducedArgumentType(context, callArguments[0]));
-
-    // a method template's own type parameter takes any argument as it is.
-    const deduces = (key: string): boolean => {
-        const definition = methods.get(key)!;
-        const parameter = context.programAnalysis.derefType(definition.functionParameters![0].type);
-
-        return parameter.kind === AstKind.NAME && definition.params.some((own) => own.kind === AstKind.TYPE && own.name === parameter.name);
-    };
-
-    if (argumentType) {
-        const key = `${prefix}${context.programAnalysis.typeKey(context.programAnalysis.derefType(argumentType))}`;
-
-        if (methods.has(key)) {
-            return key.slice(prefix.length);
-        }
-
-        // a class with no parameter of its own class binds to a template that deduces it, or is left to the lookup by arity.
-        if (context.programAnalysis.isAggregateType(argumentType)) {
-            const deducing = candidates.filter(deduces);
-
-            return deducing.length === 1 ? deducing[0].slice(prefix.length) : undefined;
-        }
-    }
-
-    // no parameter has the argument's own type, so the candidates are ranked the way C++ ranks them; a literal has a type of its own for that.
-    const rankedType = argumentType ?? integerLiteralType(callArguments[0]);
-
-    if (!rankedType) {
-        return undefined;
-    }
-
-    const ranked = candidates
-        .map((key) => ({ key, template: deduces(key), rank: deduces(key) ? CONVERSION_RANK.exact : conversionRank(context.programAnalysis, rankedType, methods.get(key)!.functionParameters![0].type) }))
-        .filter((candidate) => candidate.rank < CONVERSION_RANK.none)
-        // of two that bind equally well, C++ takes the one that is not a template.
-        .sort((left, right) => left.rank - right.rank || Number(left.template) - Number(right.template));
-
-    if (!ranked.length) {
-        return undefined;
-    }
-
-    if (ranked.length > 1 && ranked[0].rank === ranked[1].rank && ranked[0].template === ranked[1].template) {
-        context.programAnalysis.error(`ambiguous call to ${type.name}::${method}`, callArguments[0].span);
-        return undefined;
-    }
-
-    return ranked[0].key.slice(prefix.length);
-}
-
 /** The scalar type name for a width and signedness, as the usual arithmetic conversions give it. */
 const SCALAR_TYPE_BY_SHAPE: Record<string, string> = {
     "1s": "sint8",
@@ -365,7 +269,6 @@ export function callCompiled(
     method: string,
     self: string,
     callArguments: Expression[],
-    parameterTypeDiscriminator?: string,
     explicitTemplateArgs: TypeSpec[] = [],
     accepts?: (compiled: CompiledMethod) => boolean,
 ): {
@@ -376,8 +279,7 @@ export function callCompiled(
 } | null {
     const methodArgTypes = () => callArguments.map((argument) => deduceMethodArgumentType(context, argument));
     const bind = context.programAnalysis.bindContainer(type.name, type.callArguments);
-    const discriminator = parameterTypeDiscriminator ?? overloadDiscriminator(context, type, method, callArguments, bind);
-    const cm = compileContainerMethod(context.programAnalysis, type, method, callArguments.length, discriminator, methodArgTypes, explicitTemplateArgs);
+    const cm = compileContainerMethod(context.programAnalysis, type, method, callArguments.length, methodArgTypes, explicitTemplateArgs);
     if (!cm) return null;
     // a caller that cannot use this method says so before the arguments are lowered: lowering them emits their effects.
     if (accepts && !accepts(cm)) return null;
@@ -482,7 +384,7 @@ export function emitTemplateContainerCall(
         type = { kind: AstKind.TEMPLATE_INSTANCE, name: type.name, callArguments: [] };
     }
     if (type.kind !== AstKind.TEMPLATE_INSTANCE) return null;
-    const compiled = callCompiled(context, type, expression.callee.member, node.addr, expression.callArguments, undefined, expression.templateArguments ?? []);
+    const compiled = callCompiled(context, type, expression.callee.member, node.addr, expression.callArguments, expression.templateArguments ?? []);
     if (!compiled) return null;
     rejectMutatingCallOnReadOnly(context, node, compiled.cm, `${type.name}::${expression.callee.member}`, expression.span);
     if (valueWanted) {

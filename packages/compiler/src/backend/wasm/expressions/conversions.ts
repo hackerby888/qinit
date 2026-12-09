@@ -4,6 +4,7 @@ import { resolvedScalarName, unqualifiedLookupKeys } from "../../../semantics/de
 import type { ResolvedSourceMethod, TemplateBindings } from "../../../semantics/types";
 import { SCALAR_SIZE, MATH_INTRINSIC_NAMES } from "../abi/tables";
 import { describeShape } from "../calls/call-shape";
+import { chooseMethod } from "../calls/overload-ranking";
 import { platformPrimitive } from "../calls/platform-primitives";
 import { EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { FunctionEmissionContext } from "../types";
@@ -40,7 +41,15 @@ export function unsignedScalar(type: TypeSpec | null | undefined): boolean {
 export function memberCallReturnType(context: FunctionEmissionContext, expression: Expression): TypeSpec | null {
     if ((expression.kind !== AstKind.CALL && expression.kind !== AstKind.TEMPLATE_CALL) || expression.callee.kind !== AstKind.MEMBER_ACCESS) return null;
     const calleeObjectType = context.lowering.inspectExpressionAddress(context, expression.callee.object)?.type;
-    return methodReturnType(context.programAnalysis, calleeObjectType, expression.callee.member, expression.callArguments.length);
+    return methodReturnType(context.programAnalysis, calleeObjectType, expression.callee.member, expression.callArguments.length, argumentsOf(context, expression));
+}
+// what picks one of several bodies for a call: its argument types, and the template arguments it spelled out.
+interface CallArguments {
+    types: () => Array<TypeSpec | null>;
+    explicit: TypeSpec[];
+}
+function argumentsOf(context: FunctionEmissionContext, expression: Expression & { kind: AstKind.CALL | AstKind.TEMPLATE_CALL }): CallArguments {
+    return { types: () => expression.callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument)), explicit: expression.kind === AstKind.TEMPLATE_CALL ? expression.templateArguments : [] };
 }
 // the class a method call lands on, and that method's definition when the source has one.
 function methodDefinition(
@@ -48,6 +57,7 @@ function methodDefinition(
     declaredOwner: TypeSpec | null | undefined,
     method: string,
     argumentCount?: number,
+    given?: CallArguments,
 ): { owner: string; resolved: ResolvedSourceMethod | null } | null {
     // an owner spelled through a typedef (bit_4096 for a BitArray) is the class the alias names
     const ownerType = declaredOwner ? resolveAliasType(programAnalysis, programAnalysis.derefType(declaredOwner)) : null;
@@ -70,15 +80,17 @@ function methodDefinition(
     if (declaration && !declaresIt) {
         const bindings = programAnalysis.bindContainer(owner, ownerArguments);
         for (const base of declaration.bases ?? []) {
-            const inherited = methodDefinition(programAnalysis, programAnalysis.resolveType(base, bindings), method, argumentCount);
+            const inherited = methodDefinition(programAnalysis, programAnalysis.resolveType(base, bindings), method, argumentCount, given);
             if (inherited?.resolved) return inherited;
         }
     }
-    return { owner, resolved: programAnalysis.resolveSourceMethodDefinition(owner, ownerArguments, method, argumentCount) };
+    // asked about a call whose arguments are in hand, the body is the one the call itself runs.
+    const choose = given && ((candidates: ResolvedSourceMethod[]) => chooseMethod(programAnalysis, `${owner}::${method}`, candidates, given.types(), given.explicit));
+    return { owner, resolved: programAnalysis.resolveSourceMethodDefinition(owner, ownerArguments, method, argumentCount, choose) };
 }
 // the declared return type of `ownerType::method`, wherever the owner came from: an object, the enclosing class, or a bound template parameter.
-export function methodReturnType(programAnalysis: ProgramAnalysis, declaredOwner: TypeSpec | null | undefined, method: string, argumentCount?: number): TypeSpec | null {
-    const found = methodDefinition(programAnalysis, declaredOwner, method, argumentCount);
+export function methodReturnType(programAnalysis: ProgramAnalysis, declaredOwner: TypeSpec | null | undefined, method: string, argumentCount?: number, given?: CallArguments): TypeSpec | null {
+    const found = methodDefinition(programAnalysis, declaredOwner, method, argumentCount, given);
     if (!found) return null;
     if (found.resolved) return programAnalysis.substInBindings(programAnalysis.derefType(found.resolved.definition.returnType), found.resolved.ownerBindings);
     // a method defined out of line, or bound by the host, still declares its return type in the class or one of its bases
@@ -511,20 +523,22 @@ function ownParameterReturn(
     return deduced && deduced.width <= 8 ? { width: deduced.width, unsigned: deduced.unsigned } : null;
 }
 // what `ownerType::method(...)` gives this call.
-function methodCallInfo(context: FunctionEmissionContext, ownerType: TypeSpec | null | undefined, method: string, expression: Expression): ScalarInfo | null {
+function methodCallInfo(context: FunctionEmissionContext, ownerType: TypeSpec | null | undefined, method: string, expression: Expression, onObject = false): ScalarInfo | null {
     if (expression.kind !== AstKind.CALL && expression.kind !== AstKind.TEMPLATE_CALL) return null;
     const programAnalysis = context.programAnalysis;
     const argumentCount = expression.callArguments?.length;
-    const resolved = methodDefinition(programAnalysis, ownerType, method, argumentCount)?.resolved;
+    // a call on an object is ranked by its arguments, as the call path ranks it; the other call paths still go by count.
+    const given = onObject ? argumentsOf(context, expression) : undefined;
+    const resolved = methodDefinition(programAnalysis, ownerType, method, argumentCount, given)?.resolved;
     const own = resolved ? ownParameterReturn(context, resolved.definition, resolved.ownerBindings, expression) : undefined;
-    return own !== undefined ? own : declaredScalar(programAnalysis, methodReturnType(programAnalysis, ownerType, method, argumentCount));
+    return own !== undefined ? own : declaredScalar(programAnalysis, methodReturnType(programAnalysis, ownerType, method, argumentCount, given));
 }
 // a call's declared return type gives it its width and signedness, whether it names a helper or goes through an object.
 function contextCallInfo(context: FunctionEmissionContext, expression: Expression): ScalarInfo | null {
     if (expression.kind !== AstKind.CALL && expression.kind !== AstKind.TEMPLATE_CALL) return null;
     if (expression.callee.kind === AstKind.MEMBER_ACCESS) {
         const objectType = context.lowering.inspectExpressionAddress(context, expression.callee.object)?.type;
-        return methodCallInfo(context, objectType, expression.callee.member, expression);
+        return methodCallInfo(context, objectType, expression.callee.member, expression, true);
     }
     if (expression.callee.kind !== AstKind.IDENTIFIER) return null;
     const nm = expression.callee.name;

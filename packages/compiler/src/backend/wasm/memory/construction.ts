@@ -3,6 +3,7 @@ import { FunctionEmissionContext, ResolvedAddress, EMPTY_TEMPLATE_BINDINGS } fro
 import type { TypeSpec, Expression } from "../../../ast";
 import * as watIr from "../wat-ir";
 import { addrIr } from "./memory-operations";
+import { INTRINSIC_CLASSES, symbolBaseName } from "../abi/tables";
 import { rejectMutatingCallOnReadOnly } from "./address-resolution";
 // Resolve a container element getter to an addressable node: Array.get(i) → T, HashMap value(i) → V / key(i)
 export function resolveContainerElem(
@@ -38,7 +39,7 @@ export function resolveContainerElem(
     });
     // only a method that yields an address answers here; asking any other must not lower its arguments, which would run their effects a second time.
     const yieldsAddress = (method: { retKind: WatNodeType; retAgg?: number }) => method.retKind === WatNodeType.I32 || !!method.retAgg;
-    const compiled = context.lowering.callCompiled(context, ctype, member, node.addr, expression.callArguments, undefined, [], yieldsAddress);
+    const compiled = context.lowering.callCompiled(context, ctype, member, node.addr, expression.callArguments, [], yieldsAddress);
     if (!compiled) return null;
     rejectMutatingCallOnReadOnly(context, node, compiled.cm, `${ctype.name}::${member}`, expression.span);
     if (!compiled?.cm.retType) {
@@ -89,6 +90,16 @@ export function emitConstruct(context: FunctionEmissionContext, dstAddr: string,
               : type.kind === AstKind.NAME
                 ? type.name
                 : null;
+    // one argument of the class's own type copies it, and these classes copy as bytes: their copy constructors are not lowered, as their operator= is not.
+    if (owner && INTRINSIC_CLASSES.has(symbolBaseName(owner)) && callArguments.length === 1) {
+        const given = context.lowering.deduceMethodArgumentType(context, callArguments[0]);
+        const source = given?.kind === AstKind.NAME && INTRINSIC_CLASSES.has(symbolBaseName(given.name)) ? context.lowering.emitAddress(context, callArguments[0]) : null;
+
+        if (source) {
+            context.lines.push(`    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", addrIr(dstAddr), addrIr(source), watIr.i32Constant(context.programAnalysis.sizeOfType(resolved, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS))))}`);
+            return true;
+        }
+    }
     if (owner && context.programAnalysis.templateMethods.get(owner)?.has(owner)) {
         const instance: TypeSpec & {
             kind: AstKind.TEMPLATE_INSTANCE;

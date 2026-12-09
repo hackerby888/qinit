@@ -49,7 +49,12 @@ export interface ResolvedSourceMethod {
     definition: FunctionTemplateDecl;
     ownerBindings: TemplateBindings;
     requiresMethodTemplateInference: boolean;
+    /** Set when several bodies take the call's argument count, so the name and the count do not say which body this is. */
+    overloaded?: boolean;
 }
+
+// how a caller holding the arguments picks one of the bodies that take their count.
+export type MethodChooser = (candidates: ResolvedSourceMethod[]) => ResolvedSourceMethod;
 
 export const EMPTY_TEMPLATE_BINDINGS: TemplateBindings = {
     types: new Map(),

@@ -1,10 +1,11 @@
-import { AstKind } from "../../../shared/enums";
+import { AstKind, UnsupportedFeature } from "../../../shared/enums";
 import { SCALAR_SIZE } from "../../../shared/scalar-sizes";
 import { isSignedScalarType } from "../memory/memory-operations";
 import { symbolBaseName } from "../abi/tables";
 import type { Expression, TypeSpec } from "../../../ast";
 import type { ProgramAnalysis } from "../../../semantics/program-analysis";
-import type { TemplateBindings } from "../../../semantics/types";
+import type { ResolvedSourceMethod, TemplateBindings } from "../../../semantics/types";
+import { raiseUnsupported } from "../../../semantics/unsupported";
 
 // Standard conversion sequences, best first, and the user-defined one that ranks below all of them.
 export const CONVERSION_RANK = {
@@ -14,32 +15,6 @@ export const CONVERSION_RANK = {
     userDefined: 3,
     none: 4,
 } as const;
-
-/** The type C++ gives an integer literal: `u` makes it unsigned, `l`/`ll` or a value too wide makes it 64-bit. */
-export function integerLiteralType(expression: Expression): TypeSpec | null {
-    if (expression.kind !== AstKind.INT_LITERAL) {
-        return null;
-    }
-
-    const suffix = (expression.suffix ?? "").toLowerCase();
-    const unsigned = suffix.includes("u");
-    const value = literalValue(expression.value);
-    const widerThanInt = value === null || value > (unsigned ? 0xffffffffn : 0x7fffffffn);
-    const wide = suffix.includes("l") || widerThanInt;
-
-    return {
-        kind: AstKind.NAME,
-        name: unsigned ? (wide ? "unsigned long long" : "unsigned int") : wide ? "signed long long" : "signed int",
-    };
-}
-
-function literalValue(text: string): bigint | null {
-    try {
-        return BigInt(text.replace(/'/g, ""));
-    } catch {
-        return null;
-    }
-}
 
 function scalarWidth(programAnalysis: ProgramAnalysis, type: TypeSpec): number | null {
     const storage = programAnalysis.scalarStorageType(programAnalysis.derefType(type));
@@ -84,9 +59,10 @@ export function conversionRank(programAnalysis: ProgramAnalysis, from: TypeSpec,
     return CONVERSION_RANK.conversion;
 }
 
-// what the ranking needs of a candidate: each parameter's type, and whether a call may leave it out.
+// what the ranking needs of a candidate: each parameter's type, whether a call may leave it out, and whether the candidate is a template.
 export interface OverloadCandidate {
     params: { type: TypeSpec; defaultValue?: Expression }[];
+    isTemplate?: boolean;
 }
 
 // how one overload takes a call: the conversion rank of each argument, whether every argument binds exactly, and whether every argument's type could be named.
@@ -158,9 +134,47 @@ export function rankOverloads<Candidate extends OverloadCandidate>(programAnalys
         return null;
     }
 
-    // C++ takes the overload that binds no argument worse than another does and at least one better; a call with no such overload is ambiguous.
-    const beats = (left: number[], right: number[]) => left.every((rank, index) => rank <= right[index]) && left.some((rank, index) => rank < right[index]);
-    const best = fits.find((candidate) => fits.every((other) => other === candidate || beats(candidate.ranks, other.ranks)));
+    // C++ takes the overload that binds no argument worse than another does and at least one better, or as well when the other is a template and it is not; a call with no such overload is ambiguous.
+    type Fit = (typeof fits)[number];
+    const beats = (left: Fit, right: Fit) => left.ranks.every((rank, index) => rank <= right.ranks[index]) && (left.ranks.some((rank, index) => rank < right.ranks[index]) || (!left.candidate.isTemplate && !!right.candidate.isTemplate));
+    const best = fits.find((candidate) => fits.every((other) => other === candidate || beats(candidate, other)));
 
     return { ...(best ?? fits[0]), tied: !best };
+}
+
+/** The body an overloaded method call means, by the rule C++ uses over every argument. A method template's own type parameter takes its argument as it is, or the type the call spelled out. */
+export function chooseMethod(programAnalysis: ProgramAnalysis, name: string, candidates: ResolvedSourceMethod[], argumentTypes: Array<TypeSpec | null>, explicitTemplateArgs: TypeSpec[]): ResolvedSourceMethod {
+    // template arguments spelled out at the call name a template; a method that is not one cannot take them.
+    const offered = candidates.filter((method) => !explicitTemplateArgs.length || method.requiresMethodTemplateInference).map((method) => {
+        const own = method.requiresMethodTemplateInference ? method.definition.params.map((parameter) => (parameter.kind === AstKind.TYPE ? parameter.name : null)) : [];
+
+        return {
+            method,
+            isTemplate: method.requiresMethodTemplateInference,
+            params: (method.definition.functionParameters ?? []).map((parameter, index) => {
+                const declared = programAnalysis.derefType(parameter.type);
+                const ownIndex = declared.kind === AstKind.NAME ? own.indexOf(declared.name) : -1;
+                const deduced = ownIndex < 0 ? null : (explicitTemplateArgs[ownIndex] ?? argumentTypes[index]);
+
+                return { type: deduced ?? programAnalysis.substInBindings(declared, method.ownerBindings), defaultValue: parameter.defaultValue };
+            }),
+        };
+    });
+    const ranked = rankOverloads(programAnalysis, offered, argumentTypes, candidates[0].ownerBindings);
+
+    if (!ranked) {
+        throw new Error(`no overload of '${name}' takes these arguments`);
+    }
+
+    if (ranked.tied || !ranked.typed) {
+        const at = ranked.candidate.method.definition.span ?? 0;
+        // two bodies alike in every parameter part by the object's constness, which is not ranked; so is a call with an argument that has no type to rank by.
+        const alike = new Set(offered.map((candidate) => candidate.params.map((parameter) => programAnalysis.typeKey(parameter.type)).join(","))).size < offered.length;
+
+        // any other tie is one C++ has too.
+        if (alike || !ranked.typed) raiseUnsupported(programAnalysis, UnsupportedFeature.OVERLOAD_CHOICE, at, name);
+        else programAnalysis.error(`ambiguous call to ${name}`, at);
+    }
+
+    return ranked.candidate.method;
 }
