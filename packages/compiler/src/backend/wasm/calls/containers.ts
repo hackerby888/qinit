@@ -223,7 +223,8 @@ export function emitTemplateMethod(
  *  computed expression asks scalarTypeInfo rather than going unbound and making sizeof(T) 1. */
 export function deduceMethodArgumentType(context: FunctionEmissionContext, argument: Expression): TypeSpec | null {
     const node = context.lowering.inspectExpressionAddress(context, argument);
-    if (node?.type) return context.programAnalysis.derefType(node.type);
+    // a type written with the template's own parameter (`(T)value`) is the type this instance binds it to.
+    if (node?.type) return context.programAnalysis.derefType(context.thisBind ? context.programAnalysis.substInBindings(node.type, context.thisBind) : node.type);
     // the state object of an entry has no declaration to read a type from; this is the type the qpi macros give it.
     if (argument.kind === AstKind.IDENTIFIER && argument.name === "state" && context.hasStateParam && !context.localVars.has("state")) {
         const slot: Expression = { kind: AstKind.INT_LITERAL, value: String(context.programAnalysis.slot), span: argument.span };

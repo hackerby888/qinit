@@ -1,4 +1,4 @@
-import { AssignOp, AstKind, ContainerEmissionMode } from "../../../shared/enums";
+import { AssignOp, AstKind, ContainerEmissionMode, WatNodeType } from "../../../shared/enums";
 import { describeShape } from "../calls/call-shape";
 import { addrIr } from "../memory/memory-operations";
 import type { FunctionEmissionContext } from "../types";
@@ -15,23 +15,21 @@ export function tryEmitAggregateAssignment(context: FunctionEmissionContext, exp
         return true;
     }
 
-    if (
-        expression.right.kind === AstKind.CONSTRUCT &&
-        target.type &&
-        context.lowering.emitConstruct(context, target.addr, target.type, expression.right.callArguments)
-    ) {
-        return true;
+    // a braced list or a temporary of the class may read the object it replaces (`pair = {pair.second, pair.first}`), so it is built apart and copied in.
+    const built = target.type ? context.lowering.inPlaceArguments(context, expression.right, target.type) : null;
+    if (built) {
+        // one block for this place in the code, taken the first time it runs: a loop does not grow the arena.
+        const slot = context.lowering.allocateTemporaryLocalName(context);
+        const held = watIr.localGet(slot, WatNodeType.I32);
+        context.lines.push(`    (if (i32.eqz ${watIr.serializeWatNode(held)}) (then ${context.lowering.setLocal(context, slot, watIr.functionCall("$qpiAllocLocals", watIr.i32Constant(target.size)))}))`);
+        if (context.lowering.emitConstruct(context, watIr.serializeWatNode(held), target.type!, built)) {
+            context.lines.push(`    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", addrIr(target.addr), held, watIr.i32Constant(target.size)))}`);
+            return true;
+        }
     }
 
-    if (
-        expression.right.kind === AstKind.INITIALIZER_LIST &&
-        target.type &&
-        context.lowering.emitConstruct(context, target.addr, target.type, expression.right.expressions)
-    ) {
-        return true;
-    }
-
-    const sourceAddress = context.lowering.emitAddress(context, expression.right);
+    // any other value reaches the object as it would reach a parameter of its class: as that class, a base, or through a constructor or a conversion function.
+    const sourceAddress = target.type ? context.lowering.argAddr(context, expression.right, target.size, target.type) : context.lowering.emitAddress(context, expression.right);
     if (sourceAddress) {
         const copyCall = watIr.functionCall("$copyMem", addrIr(target.addr), addrIr(sourceAddress), watIr.i32Constant(target.size));
         context.lines.push(`    ${watIr.serializeWatNode(copyCall)}`);

@@ -5,6 +5,7 @@ export interface FunctionLoweringServices {
     allocateTemporaryLocalName: typeof import("./function-emitter").allocateTemporaryLocalName;
     askOnly: typeof import("../memory/address-resolution").askOnly;
     argAddr: typeof import("../memory/memory-operations").argAddr;
+    inPlaceArguments: typeof import("../memory/memory-operations").inPlaceArguments;
     callCompiled: typeof import("../calls/containers").callCompiled;
     collectFunctionLocals: typeof import("./local-collector").collectFunctionLocals;
     compileLibraryFunctionInstance: typeof import("../calls/library-function-compiler").compileLibraryFunctionInstance;

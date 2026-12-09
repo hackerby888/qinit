@@ -455,6 +455,9 @@ export class ProgramAnalysis {
     sameType(one: TypeSpec, other: TypeSpec, templateBindings: TemplateBindings = EMPTY_TEMPLATE_BINDINGS): boolean {
         return templateResolver.sameType(this, one, other, templateBindings);
     }
+    differentTypes(one: TypeSpec, other: TypeSpec, templateBindings: TemplateBindings = EMPTY_TEMPLATE_BINDINGS): boolean {
+        return templateResolver.differentTypes(this, one, other, templateBindings);
+    }
     bindsAsClass(from: TypeSpec, to: TypeSpec, templateBindings: TemplateBindings = EMPTY_TEMPLATE_BINDINGS): boolean {
         return templateResolver.bindsAsClass(this, from, to, templateBindings);
     }

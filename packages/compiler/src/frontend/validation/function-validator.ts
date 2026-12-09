@@ -113,12 +113,13 @@ export function checkReturns(validator: Validator, fn: FunctionDecl): void {
         if (statement.value) {
             valueReturns++;
             const actual = validator.inferSimpleType(statement.value);
-            if (validator.isAggregateType(fn.returnType) && actual && !validator.isAggregateType(actual)) {
+            if (validator.isAggregateType(fn.returnType) && actual && !validator.isAggregateType(actual) && !validator.settledLater(actual, fn.returnType)) {
                 validator.error(`return type is incompatible: cannot convert scalar expression to aggregate '${typeKey(fn.returnType)}'`, statement.span);
             } else if (
                 actual &&
                 validator.isAggregateType(fn.returnType) &&
                 validator.isAggregateType(actual) &&
+                !validator.settledLater(actual, fn.returnType) &&
                 validator.canonTypeKey(actual) !== validator.canonTypeKey(fn.returnType)
             ) {
                 validator.error(`return type mismatch: cannot convert '${typeKey(actual)}' to '${typeKey(fn.returnType)}'`, statement.span);

@@ -1,7 +1,7 @@
 import type { FunctionLoweringServices } from "./function-lowering-contract";
 import { registerFunctionLoweringServices } from "./function-lowering-registry";
 import { aggOperand, emitValue, lowerValueExpression } from "../expressions/value-expression";
-import { allocateScratchSlot, allocateScratchSlotNode, argAddr, isAggregate, setLocal } from "../memory/memory-operations";
+import { allocateScratchSlot, allocateScratchSlotNode, argAddr, inPlaceArguments, isAggregate, setLocal } from "../memory/memory-operations";
 import { emitConstruct, resolveContainerElem } from "../memory/construction";
 import { constructorTakes, conversionFunction } from "../calls/overload-ranking";
 import { collectFunctionLocals } from "./local-collector";
@@ -34,6 +34,7 @@ export const FUNCTION_LOWERING_SERVICES: FunctionLoweringServices = {
     allocateTemporaryLocalName,
     askOnly,
     argAddr,
+    inPlaceArguments,
     callCompiled,
     collectFunctionLocals,
     compileLibraryFunctionInstance,

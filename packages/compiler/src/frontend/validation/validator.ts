@@ -8,6 +8,7 @@ import * as scopeValidator from "./scope-validator";
 import * as initializerValidator from "./initializer-validator";
 import * as controlFlowValidator from "./control-flow-validator";
 import * as expressionValidator from "./expression-validator";
+import { typeKey, unwrapType } from "./validation-helpers";
 
 const NO_SPAN: Span = {
     start: 0,
@@ -26,6 +27,10 @@ export class Validator {
     // structs that may be given for another class (they name a base or declare a conversion function), and structs that may be built from one (they declare a constructor).
     givenAsAnother = new Set<string>();
     builtFromAnother = new Set<string>(["uint128"]);
+    // whether the compiler settles how a value of one type reaches an object of another: the value's class is given as another, or the object's class is built from one.
+    settledLater(from: TypeSpec, to: TypeSpec): boolean {
+        return this.givenAsAnother.has(typeKey(unwrapType(from))) || this.builtFromAnother.has(typeKey(unwrapType(to)));
+    }
     // Map typedef aliases to canonical type names for aggregate checks.
     typeAliases = new Map<string, string>([
         ["id", "m256i"],

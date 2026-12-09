@@ -208,7 +208,7 @@ describe.skipIf(!HAS_CORE)("edge audit — every function body is checked", () =
     test("a member type of a template instance is not called a scalar", async () => {
         const members = "template <typename T> struct Sel { typedef T type; uint64 pad; }; struct Plain { uint64 kept; Pair conv(Sel<Pair>::type value) { return value; } };";
         const text = await errorsOf(contract("", members, "Plain plain;", `${PAIR} locals.pair = locals.plain.conv(locals.pair); ${result("locals.pair.first")}`));
-        expect(text).toMatch(/aggregate return expression is not addressable/);
+        expect(text).toMatch(/a value given for 'Pair' has no address to take/);
         expect(text).not.toMatch(/cannot convert scalar expression/);
     });
 

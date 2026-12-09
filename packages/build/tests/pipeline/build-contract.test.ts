@@ -301,6 +301,9 @@ struct Committee : public ContractBase {
     120_000,
 );
 
+// a number times a uint128: the class declares no such operator, and this compiler multiplies all the same.
+const ONLY_CLANG_REFUSES = "uint128 x(1, 2); uint128 y = 3 * x; state.mut().a = y.low;";
+
 const SYNTAX_PROBE = (body: string) => `
 using namespace QPI;
 struct Probe2 {};
@@ -323,10 +326,10 @@ test.skipIf(!HAS_CORE || wasiSdkPaths() === null)(
             buildContractWithTypeScript({ source: SYNTAX_PROBE(body), contractName: "Probe", slot: 28, corePath: CORE_PATH, outDir: join(directory, name), skipVerify: true });
 
         try {
-            const refused = await build("refused", "state.mut().who = state.get().a;");
+            const refused = await build("refused", ONLY_CLANG_REFUSES);
             expect(refused.ok).toBe(false);
             expect(refused.stderr).toContain("[oracle/clang-rejects]");
-            expect(refused.stderr).toMatch(/Probe\.h:8:\d+: error: no viable overloaded '='/);
+            expect(refused.stderr).toMatch(/Probe\.h:8:\d+: error: invalid operands to binary expression/);
 
             const accepted = await build("accepted", "state.mut().a = 1;");
             expect(accepted.ok, accepted.stderr).toBe(true);
@@ -334,7 +337,7 @@ test.skipIf(!HAS_CORE || wasiSdkPaths() === null)(
 
             // the differential tools ask for this backend's verdict alone
             const alone = await buildContractWithTypeScript({
-                source: SYNTAX_PROBE("state.mut().who = state.get().a;"),
+                source: SYNTAX_PROBE(ONLY_CLANG_REFUSES),
                 contractName: "Probe",
                 slot: 28,
                 corePath: CORE_PATH,

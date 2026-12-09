@@ -24,16 +24,11 @@ export function emitArrayInitializer(
         const dst = watIr.addressWithOffset(base, index * elemSize);
         if (type.element.kind === AstKind.ARRAY && expression.kind === AstKind.INITIALIZER_LIST) {
             emitArrayInitializer(context, dst, type.element, expression);
-        } else if (
-            context.programAnalysis.isAggregateType(type.element) &&
-            (expression.kind === AstKind.INITIALIZER_LIST || expression.kind === AstKind.CONSTRUCT)
-        ) {
-            const callArguments = expression.kind === AstKind.INITIALIZER_LIST ? expression.expressions : expression.callArguments;
-            context.lowering.emitConstruct(context, watIr.serializeWatNode(dst), type.element, callArguments);
+        } else if (context.programAnalysis.isAggregateType(type.element) && context.lowering.inPlaceArguments(context, expression, type.element)) {
+            context.lowering.emitConstruct(context, watIr.serializeWatNode(dst), type.element, context.lowering.inPlaceArguments(context, expression, type.element)!);
         } else if (context.programAnalysis.isAggregateType(type.element)) {
-            // an element given as a value of its type is copied whole; a scalar store would take eight of its bytes for all of them.
-            const source = context.lowering.emitAddress(context, expression);
-            if (!source) throw new Error(`element ${index} of the array cannot be initialised from this expression`);
+            // an element takes its value as a parameter of its class would, and is copied whole; a scalar store would take eight of its bytes for all of them.
+            const source = context.lowering.argAddr(context, expression, elemSize, type.element);
             context.lines.push(`    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", dst, watIr.rawWatNode(source, WatNodeType.I32), watIr.i32Constant(elemSize)))}`);
         } else {
             context.lines.push(`    ${watIr.serializeWatNode(watIr.storeScalar(dst, elemSize, context.lowering.lowerValueExpression(context, expression)))}`);

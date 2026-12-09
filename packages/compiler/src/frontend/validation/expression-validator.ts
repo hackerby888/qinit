@@ -49,6 +49,7 @@ export function checkExpression(
                     rightType &&
                     validator.isAggregateType(leftType) &&
                     validator.isAggregateType(rightType) &&
+                    !validator.settledLater(rightType, leftType) &&
                     validator.canonTypeKey(leftType) !== validator.canonTypeKey(rightType)
                 ) {
                     validator.error(`incompatible aggregate assignment from '${typeKey(rightType)}' to '${typeKey(leftType)}'`, expression.span);
@@ -120,8 +121,7 @@ export function checkExpression(
                     for (let index = 0; index < Math.min(expression.callArguments.length, sig.declaration.params.length); index++) {
                         const paramType = sig.declaration.params[index].type;
                         const argType = validator.inferSimpleType(expression.callArguments[index]);
-                        // a struct with a base or a conversion function may be given for another class, and a struct with a constructor may be built from the argument: the compiler settles those.
-                        const settledLater = !!argType && (validator.givenAsAnother.has(typeKey(unwrapType(argType))) || validator.builtFromAnother.has(typeKey(unwrapType(paramType))));
+                        const settledLater = !!argType && validator.settledLater(argType, paramType);
                         if (
                             argType &&
                             !settledLater &&

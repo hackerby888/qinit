@@ -79,7 +79,9 @@ export function refuseLostDefaults(context: FunctionEmissionContext, type: TypeS
         throw new Error(`member '${lost[0]}' of '${context.programAnalysis.typeKey(made)}' has a default value, which is not applied; set it in a constructor or after the object is made`);
     }
 }
-export function emitConstruct(context: FunctionEmissionContext, dstAddr: string, type: TypeSpec, callArguments: Expression[]): boolean {
+export function emitConstruct(context: FunctionEmissionContext, dstAddr: string, declared: TypeSpec, callArguments: Expression[]): boolean {
+    // a const object is built as its class is.
+    const type = context.programAnalysis.derefType(declared);
     refuseLostDefaults(context, type);
     const resolved = context.programAnalysis.resolveType(type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
     const owner =
@@ -136,10 +138,10 @@ export function emitConstruct(context: FunctionEmissionContext, dstAddr: string,
                 context.lowering.emitArrayInitializer(context, fieldDestination, fieldType, argument);
                 continue;
             }
-            const nestedArgs =
-                argument.kind === AstKind.INITIALIZER_LIST ? argument.expressions : argument.kind === AstKind.CONSTRUCT ? argument.callArguments : null;
+            const nestedArgs = context.lowering.inPlaceArguments(context, argument, field.type);
             if (nestedArgs && emitConstruct(context, watIr.serializeWatNode(fieldDestination), field.type, nestedArgs)) continue;
-            const src = context.lowering.emitAddress(context, argument);
+            // a field of a class takes its value as a parameter of that class would: as the class, a base, or through a constructor or a conversion function.
+            const src = context.programAnalysis.isAggregateType(field.type) ? context.lowering.argAddr(context, argument, field.size, field.type) : context.lowering.emitAddress(context, argument);
             // an argument with no address is a shape this lowering does not know, and the field must not stay zero behind its back.
             if (!src) throw new Error(`field '${field.name}' of '${context.programAnalysis.typeKey(resolved)}' cannot be initialised from this expression`);
             context.lines.push(`    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", fieldDestination, addrIr(src), watIr.i32Constant(field.size)))}`);

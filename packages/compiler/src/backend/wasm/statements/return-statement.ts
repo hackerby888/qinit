@@ -15,19 +15,18 @@ export function emitReturnStatement(context: FunctionEmissionContext, statement:
     // Ignore value emission for inline `return *this`; the object flows by address.
     if (context.inlineMethod) return;
     if (statement.value && context.retAddr) {
-        // Copy aggregate returns to the caller destination before returning.
-        const src = context.lowering.emitAddress(context, statement.value);
-        if (src) {
-            context.lines.push(
-                `    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", addrIr(context.retAddr!), addrIr(src), watIr.i32Constant(context.retAggSize!)))}`,
-            );
-        } else if (context.retType && (statement.value.kind === AstKind.INITIALIZER_LIST || statement.value.kind === AstKind.CONSTRUCT)) {
-            const callArguments = statement.value.kind === AstKind.INITIALIZER_LIST ? statement.value.expressions : statement.value.callArguments;
-            if (!context.lowering.emitConstruct(context, context.retAddr, context.retType, callArguments)) {
+        const built = context.retType ? context.lowering.inPlaceArguments(context, statement.value, context.retType) : null;
+        if (built) {
+            if (!context.lowering.emitConstruct(context, context.retAddr, context.retType!, built)) {
                 throw new Error("aggregate return initializer could not be constructed");
             }
         } else {
-            throw new Error("aggregate return expression is not addressable");
+            // the value reaches the caller's destination as it would reach a parameter of the return type: as that class, a base, or through a constructor or a conversion function.
+            const src = context.retType ? context.lowering.argAddr(context, statement.value, context.retAggSize!, context.retType) : context.lowering.emitAddress(context, statement.value);
+            if (!src) throw new Error("aggregate return expression is not addressable");
+            context.lines.push(
+                `    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", addrIr(context.retAddr!), addrIr(src), watIr.i32Constant(context.retAggSize!)))}`,
+            );
         }
         context.lowering.emitScratchpadReleases(context, 0, false);
         context.lines.push(`    (return)`);

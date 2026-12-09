@@ -488,6 +488,90 @@ const STATIC_METHODS: Rows = {
     "on two structs of the owner's own": [["struct Kit { struct Part { uint64 kept; }; struct Bolt { uint64 kept; }; uint64 kept; static uint64 make(const Part& p) { return 1; } static uint64 make(const Bolt& b) { return 2; } };"], `Kit::Part part; part.kept = 5; Kit::Bolt bolt; bolt.kept = 5; ${result("Kit::make(part) * 10 + Kit::make(bolt)")}`, 12n],
 };
 
+const BUILT = "struct Two { uint64 kept; Two(const Pair& p) { kept = p.first + 10; } Two(uint64 a) { kept = a * 2; } };";
+const ONE = "struct One { uint64 first; };";
+const UNO = "struct Uno { uint64 kept; Uno(const One& p) { kept = p.first + 10; } Uno(uint64 a) { kept = a * 2; } };";
+const LENDS = "static Pair lend() { Pair pair; pair.first = 5; pair.second = 6; return pair; }";
+const ONE_PAIR = "Pair pair; pair.first = 5; pair.second = 6;";
+const ONE_MORE = "More more; more.first = 5; more.second = 6; more.third = 7;";
+const BOX_OF_COUNTS = "struct Box { uint64 kept; uint64 more; Box(uint64 a, uint8 b) { kept = a; more = 1; } Box(uint64 a, uint64 b) { kept = a; more = 2; } Box(uint64 a, uint64 b, uint64 c) { kept = a + b + c; more = 3; } };";
+
+type Stored = [members: string[], setup: string, type: string, value: string, fresh: string, read: (object: string) => string, expected: bigint];
+const firstAndSecond = (object: string) => `${object}.first * 10 + ${object}.second`;
+const kept = (object: string) => `${object}.kept`;
+// a value, the class of the object it is stored in, another object of that class to overwrite, and what clang reads back.
+const STORED: Record<string, Stored> = {
+    "its own class": [[PAIR], ONE_PAIR, "Pair", "pair", "Pair{0, 0}", firstAndSecond, 56n],
+    "a temporary of its own class": [[PAIR], "", "Pair", "Pair{5, 6}", "Pair{0, 0}", firstAndSecond, 56n],
+    "a derived struct": [[PAIR, MORE], ONE_MORE, "Pair", "more", "Pair{0, 0}", firstAndSecond, 56n],
+    "a struct with a conversion function": [[MINE], ONE_MINE, "Asset", "mine", "Asset{NULL_ID, 0}", (object) => `${object}.assetName`, 8n],
+    "a struct its constructor takes": [[PAIR, BUILT], ONE_PAIR, "Two", "pair", "Two(1)", kept, 15n],
+    "a number its constructor takes": [[PAIR, BUILT], "", "Two", "7", "Two(1)", kept, 14n],
+    "a temporary of a struct its constructor takes": [[ONE, UNO], "", "Uno", "One{5}", "Uno(1)", kept, 15n],
+    "a helper's struct its constructor takes": [[PAIR, BUILT, LENDS], "", "Two", "lend()", "Two(1)", kept, 15n],
+    "a number for a uint128": [[], "", "uint128", "7", "uint128(0, 1)", (object) => `${object}.low + ${object}.high`, 7n],
+};
+const shelf = (type: string) => `struct Shelf { ${type} got; uint64 spare; };`;
+// every place an object of a class takes a value.
+const SITES: Record<string, (stored: Stored) => [members: string[], body: string]> = {
+    "declared": ([members, setup, type, value, , read]) => [members, `${setup} ${type} got = ${value}; ${result(read("got"))}`],
+    "declared const": ([members, setup, type, value, , read]) => [members, `${setup} const ${type} got = ${value}; ${result(read("got"))}`],
+    "assigned": ([members, setup, type, value, fresh, read]) => [members, `${setup} ${type} got = ${fresh}; got = ${value}; ${result(read("got"))}`],
+    "returned": ([members, setup, type, value, , read]) => [[...members, `static ${type} make() { ${setup} return ${value}; }`], `${type} got = make(); ${result(read("got"))}`],
+    "a braced field": ([members, setup, type, value, , read]) => [[...members, shelf(type)], `${setup} Shelf shelf{${value}, 1}; ${result(read("shelf.got"))}`],
+    "a field assigned": ([members, setup, type, value, fresh, read]) => [[...members, shelf(type)], `${setup} Shelf shelf{${fresh}, 1}; shelf.got = ${value}; ${result(read("shelf.got"))}`],
+    "an array element": ([members, setup, type, value, fresh, read]) => [members, `${setup} ${type} list[2] = {${fresh}, ${value}}; ${result(read("list[1]"))}`],
+};
+
+// an object takes a value as a parameter of its class would: as the class, a base, or through a constructor or a conversion function, wherever the object stands.
+const CLASS_STORES: Rows = {
+    ...Object.fromEntries(Object.entries(STORED).flatMap(([what, stored]) => Object.entries(SITES).map(([site, shape]): [string, Rows[string]] => [`${what}, ${site}`, [...shape(stored), stored[6]]]))),
+    "an assignment through a constructor that reads the object": [[PAIR, BUILT], `${ONE_PAIR} Two two(1); pair.first = two.kept; two = pair; ${result("two.kept")}`, 12n],
+    "a struct from a method's result, as itself and through a constructor": [[PAIR, BUILT, "struct Kit { uint64 kept; Pair lend() const { Pair p; p.first = kept; p.second = 0; return p; } };"], `Kit kit; kit.kept = 5; Pair pair = kit.lend(); Two two = kit.lend(); ${result("pair.first * 100 + two.kept")}`, 515n],
+    "a struct from a container's element, through a constructor": [[PAIR, BUILT], `Array<Pair, 4> list; ${ONE_PAIR} list.setAll(pair); Two two = list.get(1); Two other(1); other = list.get(2); ${result("two.kept * 100 + other.kept")}`, 1515n],
+    "a method returns through a constructor": [[PAIR, BUILT, "struct Kit { uint64 kept; Two make() const { Pair pair; pair.first = 5; pair.second = 0; return pair; } };"], `Kit kit; Two two = kit.make(); ${result("two.kept")}`, 15n],
+    "a braced assignment and a braced return, one field converts": [[MINE, "struct Held { Asset got; uint64 spare; };", `static Held make() { ${ONE_MINE} return {mine, 5}; }`], `${ONE_MINE} Held held = make(); Held other = make(); other = {mine, 20}; ${result("held.got.assetName + held.spare + other.got.assetName + other.spare")}`, 41n],
+    "a braced argument, one field converts": [[MINE, "struct Held { Asset got; uint64 spare; };", "static uint64 take(const Held& h) { return h.got.assetName + h.spare; }"], `${ONE_MINE} ${result("take({mine, 5})")}`, 13n],
+    "a field of a class template's parameter type": [[PAIR, BUILT, "template <typename T> struct Rack { T kept; uint64 spare; };"], `${ONE_PAIR} Rack<Pair> rack{pair, 1}; Rack<Two> other{pair, 1}; ${result("rack.kept.first * 100 + other.kept.kept")}`, 515n],
+    "an array field from an array": [["struct Keep { Array<uint64, 4> list; uint64 spare; };"], `Array<uint64, 4> list; list.setAll(5); Keep keep{list, 1}; ${result("keep.list.get(2) * 10 + keep.spare")}`, 51n],
+    "id fields and id elements": [[], `Asset a{SELF, 5}; Asset b{qpi.invocator(), 6}; Asset c{NULL_ID, 7}; id list[2] = {SELF, NULL_ID}; ${result("(a.issuer == SELF ? 1000 : 0) + (list[0] == SELF ? 100 : 0) + b.assetName * 10 + c.assetName")}`, 1167n],
+    "a template returns its argument as another class": [[MINE, "template <typename T> static Asset conv(const T& v) { return v; }"], `${ONE_MINE} Asset got = conv<Mine>(mine); ${result("got.assetName")}`, 8n],
+    "a template declares another class from its argument": [[MINE, "template <typename T> static uint64 hold(const T& v) { Asset got = v; return got.assetName; }"], `${ONE_MINE} ${result("hold<Mine>(mine)")}`, 8n],
+    "a template assigns its argument to another class": [[MINE, "template <typename T> static uint64 hold(const T& v) { Asset got; got.assetName = 0; got = v; return got.assetName; }"], `${ONE_MINE} ${result("hold<Mine>(mine)")}`, 8n],
+    "a cast to the template's type, given for a struct parameter": [[PAIR, "static uint64 sumPair(const Pair& pair) { return pair.first + pair.second * 10; }", "template <typename T> static uint64 pass(T value) { return sumPair((T)value); }"], `${ONE_PAIR} ${result("pass(pair)")}`, 65n],
+    "a cast to the template's type, returned as a struct": [[PAIR, "template <typename T> static Pair conv(T value) { value.first = 9; return (T)value; }"], `${ONE_PAIR} Pair got = Pair{0, 0}; got = conv(pair); ${result("got.first * 10 + got.second + pair.first * 100")}`, 596n],
+    "a cast to the template's type, declared as a struct": [[PAIR, "template <typename T> static uint64 hold(const T& value) { Pair got = (T)value; return got.first * 10 + got.second; }"], `${ONE_PAIR} ${result("hold(pair)")}`, 56n],
+    "a constructor with two arguments, by the second": [[BOX_OF_COUNTS], `${SMALL_AND_BIG} Box one(5, small); Box two(5, big); Box three(1, 2, 3); ${result("one.more * 100 + two.more * 10 + three.more")}`, 123n],
+    "a temporary with two arguments, by the second": [[BOX_OF_COUNTS], `${SMALL_AND_BIG} Box one = Box(5, small); Box two = Box{5, big}; ${result("one.more * 10 + two.more")}`, 12n],
+    "a temporary of a derived struct, more arguments than its base has fields": [[ONE, "struct Big : public One { uint64 extra; Big(uint64 a, uint64 b, uint64 c) { first = a + b + c; extra = 0; } };"], `One one = Big{1, 2, 3}; ${result("one.first")}`, 6n],
+};
+
+const HOLD = "struct Hold { Pair pair; uint64 spare; };";
+const SWAPS = "static Pair swap(const Pair& p) { return {p.second, p.first}; }";
+
+// a braced list or a temporary is a value of its own: it is whole before the object it replaces is written, so it may read that object.
+const SELF_READS: Rows = {
+    "a braced list of the object's own fields": [[PAIR], `${ONE_PAIR} pair = {pair.second, pair.first}; ${result(firstAndSecond("pair"))}`, 65n],
+    "a temporary of the object's own fields": [[PAIR], `${ONE_PAIR} pair = Pair{pair.second, pair.first}; ${result(firstAndSecond("pair"))}`, 65n],
+    "read through a reference to the object": [[PAIR], `${ONE_PAIR} Pair& ref = pair; pair = {ref.second, ref.first}; ${result(firstAndSecond("pair"))}`, 65n],
+    "a field braced from itself": [[PAIR, HOLD], `Hold hold{{5, 6}, 1}; hold.pair = {hold.pair.second, hold.pair.first}; ${result(firstAndSecond("hold.pair"))}`, 65n],
+    "an inner struct braced from its outer": [[PAIR, HOLD], `Hold hold{{5, 6}, 1}; hold = {{hold.pair.second, hold.pair.first}, hold.spare + 1}; ${result("hold.pair.first * 100 + hold.pair.second * 10 + hold.spare")}`, 652n],
+    "an array element braced from itself": [[PAIR], `Pair list[2] = {{5, 6}, {1, 2}}; list[0] = {list[0].second, list[0].first}; ${result(firstAndSecond("list[0]"))}`, 65n],
+    "a container element set from itself": [[PAIR], `Array<Pair, 4> list; ${ONE_PAIR} list.setAll(pair); list.set(1, {list.get(1).second, list.get(1).first}); ${result("list.get(1).first * 10 + list.get(1).second")}`, 65n],
+    "through a helper's mutable reference": [[PAIR, "static void flip(Pair& p) { p = {p.second, p.first}; }"], `${ONE_PAIR} flip(pair); ${result(firstAndSecond("pair"))}`, 65n],
+    "a helper's braced return, assigned to its argument": [[PAIR, SWAPS], `${ONE_PAIR} pair = swap(pair); ${result(firstAndSecond("pair"))}`, 65n],
+    "a helper's temporary return, assigned to its argument": [[PAIR, "static Pair swap(const Pair& p) { return Pair{p.second, p.first}; }"], `${ONE_PAIR} pair = swap(pair); ${result(firstAndSecond("pair"))}`, 65n],
+    "a helper's return through a mutable reference, assigned to its argument": [[PAIR, "static Pair swap(Pair& p) { return {p.second, p.first}; }"], `${ONE_PAIR} pair = swap(pair); ${result(firstAndSecond("pair"))}`, 65n],
+    "a method's braced return, assigned to its object": [["struct Sw { uint64 first; uint64 second; Sw swapped() const { return {second, first}; } };"], `Sw sw; sw.first = 5; sw.second = 6; sw = sw.swapped(); ${result(firstAndSecond("sw"))}`, 65n],
+    "a uint128 from its own halves": [[], `uint128 wide(5, 6); wide = uint128(wide.low, wide.high); ${result("wide.high * 10 + wide.low")}`, 65n],
+    "an id from its own words": [[], `id who = id(5, 6, 0, 0); who = id(who.u64._1, who.u64._0, 0, 0); ${result("who.u64._0 * 10 + who.u64._1")}`, 65n],
+    "a temporary through a constructor that reads the object": [[WIDE], `Wide wide(1); wide = Wide(wide.kept + 5); ${result("wide.kept")}`, 14n],
+    "in a loop of more turns than the arena has room for a block each": [[PAIR], `${ONE_PAIR} for (uint64 at = 0; at < 100000; at++) { pair = {pair.second, pair.first + 1}; } ${result(firstAndSecond("pair"))}`, 550056n],
+    "empty braces": [[PAIR], `${ONE_PAIR} pair = {}; ${result(firstAndSecond("pair"))}`, 0n],
+    "fewer values than fields": [[PAIR], `${ONE_PAIR} pair = {9}; ${result(firstAndSecond("pair"))}`, 90n],
+    "a nested list for an array field": [["struct Keep { uint64 list[3]; uint64 spare; };"], `Keep keep; keep.spare = 1; keep = {{1, 2, 3}, 4}; ${result("keep.list[2] * 10 + keep.spare")}`, 34n],
+};
+
 const TABLES: Record<string, Rows> = {
     "a body written for one instance of a class template": INSTANCE_BODIES,
     "a helper of the contract": HELPERS,
@@ -497,6 +581,8 @@ const TABLES: Record<string, Rows> = {
     "a value given for a class parameter": CLASS_ARGUMENTS,
     "a bool, a bit or an enum given": SCALAR_KINDS,
     "a static method of a struct": STATIC_METHODS,
+    "a value stored in an object of a class": CLASS_STORES,
+    "an assignment that reads the object it writes": SELF_READS,
     "an overload that calls another": BETWEEN,
     "a function and a template of one name": TEMPLATES,
     "definitions that share a line": ONE_LINE,
@@ -580,7 +666,7 @@ const REFUSED_BY_BOTH: typeof REFUSED = {
     "an array of narrow for an array of wide": [[BOX_OF_ARRAY], `Box box; Array<uint8, 4> list; list.setAll(5); ${result("box.take(list)")}`, /no conversion from 'Array<uint8,#4>' to 'Array</],
     "an array of a struct for an array of another": [[PAIR, OTHER, "struct Box { uint64 kept; uint64 take(const Array<Other, 2>& a) const { return 7; } };"], `Box box; Array<Pair, 2> list; ${result("box.take(list)")}`, /no conversion from 'Array<Pair,#2>' to 'Array<Other,#2>'/],
     "a class template derived through its parameter, for another instance": [[HELD, WRAP, "struct Box { uint64 kept; uint64 take(const Holder<uint64>& h) const { return 7; } };"], `Box box; Wrap<uint8> wrap; ${result("box.take(wrap)")}`, /no conversion from 'Wrap<uint8>' to 'Holder</],
-    "a uint128 remainder, which the class does not declare": [[TAKES_WIDE], `uint128 a(6, 9); uint128 b(0, 3); ${result("take(a % b)")}`, /an argument for 'uint128' has no address to pass/],
+    "a uint128 remainder, which the class does not declare": [[TAKES_WIDE], `uint128 a(6, 9); uint128 b(0, 3); ${result("take(a % b)")}`, /a value given for 'uint128' has no address to take/],
     "a scoped enum for a number": [[MODE, ...picks("uint64")], result("pick(Mode::B) + 100"), NO_FIT],
     "a number for an enum parameter": [[COLOR, ...picks("Color")], result("pick(1)"), NO_FIT],
     "one enum for another's parameter": [[COLOR, SHADE, ...picks("Color")], `Shade s = LIGHT; ${result("pick(s)")}`, NO_FIT],
@@ -597,6 +683,19 @@ const REFUSED_BY_BOTH: typeof REFUSED = {
     "one of a bool and a bit, two methods": [[over("bool", "uint8")], `Over over; ${FLAGS} ${result("over.pick(flag ? flag : one)")}`, /ambiguous call to Over::pick/],
     "static methods, a wide number for two narrow ones": [["struct Kit { uint64 kept; static uint64 make(uint8 a) { return 1; } static uint64 make(uint16 a) { return 2; } };"], `${SMALL_AND_BIG} ${result("Kit::make(big)")}`, CHOICE("Kit::make")],
     "static methods, a struct for two numbers": [[PAIR, KIT], `Pair pair; pair.first = 5; pair.second = 0; ${result("Kit::make(pair)")}`, /no overload of 'Kit::make' takes these arguments/],
+    "a struct declared from a struct that does not convert": [[PAIR, OTHER], `${ONE_PAIR} Other other = pair; ${result("other.first")}`, NO_CONVERSION("Pair", "Other")],
+    "a struct assigned from a struct that does not convert": [[PAIR, OTHER], `${ONE_PAIR} Other other = Other{0, 0}; other = pair; ${result("other.first")}`, /incompatible aggregate assignment from 'Pair' to 'Other'/],
+    "a struct returned as a struct it does not convert to": [[PAIR, OTHER, `static Other make() { ${ONE_PAIR} return pair; }`], result("make().first"), /return type mismatch: cannot convert 'Pair' to 'Other'/],
+    "a field from a struct that does not convert": [[PAIR, OTHER, "struct Hold { Pair pair; uint64 spare; };"], `Other other = Other{5, 0}; Hold hold{other, 1}; ${result("hold.pair.first")}`, NO_CONVERSION("Other", "Pair")],
+    "an element from a struct that does not convert": [[PAIR, OTHER], `Other other = Other{5, 0}; Pair list[1] = {other}; ${result("list[0].first")}`, NO_CONVERSION("Other", "Pair")],
+    "a struct declared from a temporary that does not convert": [[PAIR, OTHER], `Other other = Pair{5, 0}; ${result("other.first")}`, NO_CONVERSION("Pair", "Other")],
+    "a struct assigned from a temporary that does not convert": [[PAIR, OTHER], `Other other = Other{0, 0}; other = Pair{5, 0}; ${result("other.first")}`, /incompatible aggregate assignment from 'Pair' to 'Other'/],
+    "a temporary returned as a struct it does not convert to": [[PAIR, OTHER, "static Other make() { return Pair{5, 0}; }"], result("make().first"), /return type mismatch: cannot convert 'Pair' to 'Other'/],
+    "a struct with no constructor declared from a number": [[PAIR], `Pair pair = 5; ${result("pair.first")}`, NO_CONVERSION("sint32", "Pair")],
+    "an id declared from a number": [[], `id who = 5; ${result("who.u64._0")}`, NO_CONVERSION("sint32", "id")],
+    "a struct declared through two conversions of its own": [[MINE, "struct Far { uint64 kept; Far(const Asset& a) { kept = a.assetName; } };"], `${ONE_MINE} Far far = mine; ${result("far.kept")}`, NO_CONVERSION("Mine", "Far")],
+    "more values than a plain struct has fields": [[PAIR], `Pair pair{1, 2, 3}; ${result("pair.first")}`, /too many initializers for aggregate 'Pair' \(2 fields\)/],
+    "more values than a temporary of a plain struct has fields": [[PAIR], `Pair pair = Pair{1, 2, 3}; ${result("pair.first")}`, /too many initializers for aggregate 'Pair' \(2 fields\)/],
 };
 
 const WHICH = "struct Box { uint64 kept; uint64 which() { return 1; } uint64 which() const { return 2; } };";
@@ -620,6 +719,12 @@ const CLANG_ONLY: Record<string, [members: string[], body: string, message: RegE
     "an enumerator named through the struct that holds its enum": [["struct Kit { enum Part : uint8 { BOLT, NUT }; uint64 kept; uint64 pick(Part a) const { return 1; } uint64 pick(uint8 a) const { return 2; } };"], `Kit kit; ${result("kit.pick(Kit::NUT) * 10 + kit.pick((uint8)1)")}`, /unknown identifier 'Kit::NUT'/, 12n],
     "a class template's static method, named by its instance": [["template <typename T> struct Holder { T kept; static uint64 make(uint8 a) { return 1; } static uint64 make(uint64 a) { return 2; } };"], `${SMALL_AND_BIG} ${result("Holder<uint64>::make(small) * 10 + Holder<uint64>::make(big)")}`, /unsupported call as value \[Holder::make\(1\)\]/, 12n],
     "a static method that calls another static by its bare name": [["struct Kit { uint64 kept; static uint64 inner(uint64 a) { return a + 2; } static uint64 outer(uint8 a) { return inner(a) * 10; } };"], `${SMALL_AND_BIG} ${result("Kit::outer(small)")}`, /unsupported call as value \[inner\(1\)\]/, 30n],
+    "a number where a plain struct field stands, its braces left out": [[PAIR, "struct Hold { Pair pair; uint64 spare; };"], `Hold hold{5, 1}; ${result("hold.pair.first * 10 + hold.pair.second")}`, NO_CONVERSION("sint32", "Pair"), 51n],
+    "a struct given for a number through a conversion function": [["struct Wrap { uint64 kept; operator uint64() const { return kept + 10; } };"], `Wrap wrap; wrap.kept = 5; uint64 got = wrap; ${result("got")}`, /unsupported conversion from class type to a scalar for 'wrap'/, 15n],
+    "an overload picked by a cast to a template's number": [[PAIR, "static uint64 take(const Pair& p) { return 1; }", "static uint64 take(uint64 a) { return 2; }", "template <typename T> static uint64 pass(T value) { return take((T)value); }"], `${ONE_PAIR} uint64 n = 1; ${result("pass(pair) * 10 + pass(n)")}`, CHOICE("take"), 12n],
+    "a method assigns its own object a braced list": [["struct Sw { uint64 first; uint64 second; void flip() { *this = {second, first}; } };"], `Sw sw; sw.first = 5; sw.second = 6; sw.flip(); ${result("sw.first * 10 + sw.second")}`, /could not be built from this initializer/, 65n],
+    "an id assigned empty braces": [[], `id who = SELF; who = {}; ${result("who == NULL_ID ? 7 : 3")}`, /m256i::m256i expects 4 argument\(s\), got 0/, 7n],
+    "a conversion function of a temporary": [[ONE, "struct Trio { uint64 a; uint64 b; uint64 c; operator One() const { return { a + b + c }; } };"], `One one = Trio{1, 2, 3}; ${result("one.first")}`, /a value given for 'One' has no address to take/, 6n],
 };
 
 const errorsOf = async (source: string) => (await compile(source)).diagnostics.filter((diagnostic) => diagnostic.severity === DiagnosticSeverity.ERROR).map((diagnostic) => diagnostic.message).join("\n");

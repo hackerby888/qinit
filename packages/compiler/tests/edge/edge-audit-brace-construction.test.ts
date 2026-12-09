@@ -149,8 +149,8 @@ const LOST = (member: string, type: string) => new RegExp(`member '${member}' of
 // each of these gave a number of its own before, with no error.
 const REFUSED: Record<string, [body: string, message: RegExp, members?: string]> = {
     "more elements than the array field holds": [`WithC made = {{1, 2, 3, 9}, 4}; ${result("foldC(made)")}`, /4 initialisers for an array of 3/],
-    "a scalar where a struct field stands": [`uint64 one = 1; Outer made = {one, 3}; ${result("fold(made)")}`, /field 'inner' of 'Outer' cannot be initialised from this expression/],
-    "a scalar where a struct element stands": [`uint64 one = 1; Pair list[2] = {one, 2}; ${result("list[0].first")}`, /element 0 of the array cannot be initialised from this expression/],
+    "a scalar where a struct field stands": [`uint64 one = 1; Outer made = {one, 3}; ${result("fold(made)")}`, /no conversion from 'uint64' to 'Pair'/],
+    "a scalar where a struct element stands": [`uint64 one = 1; Pair list[2] = {one, 2}; ${result("list[0].first")}`, /no conversion from 'uint64' to 'Pair'/],
     "braces left out around an array field": [`WithC made = {1, 2, 3, 4}; ${result("foldC(made)")}`, /too many initializers for aggregate 'WithC'/],
     "braces left out around a struct field": [`Outer made = {1, 2, 3}; ${result("fold(made)")}`, /too many initializers for aggregate 'Outer'/],
     "a default member value, no braces": [`Defaults made; made.a = 1; ${result("made.a + made.b * 10")}`, LOST("b", "Defaults")],

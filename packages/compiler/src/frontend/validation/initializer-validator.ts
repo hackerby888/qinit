@@ -17,10 +17,12 @@ export function checkInitializerCardinality(validator: Validator, type: TypeSpec
         for (const argument of callArguments) validator.checkInitializerCardinality(unwrappedType.element, argument, argument.span);
         return;
     }
-    if (type.kind === AstKind.NAME) {
-        const fields = validator.aggregateFieldCount.get(type.name);
+    // a temporary is counted against the class it names; a class with a constructor takes that constructor's arguments, not one initializer for each field.
+    const counted = initializer.kind === AstKind.CONSTRUCT ? initializer.type : type;
+    if (counted.kind === AstKind.NAME && !validator.builtFromAnother.has(counted.name)) {
+        const fields = validator.aggregateFieldCount.get(counted.name);
         if (fields !== undefined && callArguments.length > fields) {
-            validator.error(`too many initializers for aggregate '${type.name}' (${fields} fields)`, span);
+            validator.error(`too many initializers for aggregate '${counted.name}' (${fields} fields)`, span);
         }
     }
 }

@@ -42,19 +42,21 @@ function classArgumentAddress(context: FunctionEmissionContext, expression: Expr
     const bindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
     const built = (callArguments: Expression[]): string => {
         const slot = allocateScratchSlot(context, size);
-        if (!lowering.emitConstruct(context, slot, type, callArguments)) throw new Error("aggregate argument initializer could not be constructed");
+        if (!lowering.emitConstruct(context, slot, type, callArguments)) throw new Error(`'${programAnalysis.typeKey(type)}' could not be built from this initializer`);
         return slot;
     };
 
     if (expression.kind === AstKind.INITIALIZER_LIST) return built(expression.expressions);
 
-    const given = lowering.deduceMethodArgumentType(context, expression);
+    const typed = lowering.deduceMethodArgumentType(context, expression);
+    // a member type of a template instance (`Sel<Pair>::type`) is a type nothing here can name.
+    const given = typed?.kind === AstKind.DEPENDENT_MEMBER ? null : typed;
     const isClass = !!given && programAnalysis.isAggregateType(given);
 
-    // an argument nothing can type is passed where it stands, as it was.
+    // a value nothing can type is passed where it stands, as it was.
     if (!given || (isClass && programAnalysis.bindsAsClass(given, type, bindings))) {
         const address = lowering.emitAddress(context, expression);
-        if (!address) throw new Error(`an argument for '${programAnalysis.typeKey(type)}' has no address to pass`);
+        if (!address) throw new Error(`a value given for '${programAnalysis.typeKey(type)}' has no address to take`);
         return address;
     }
 
@@ -65,6 +67,12 @@ function classArgumentAddress(context: FunctionEmissionContext, expression: Expr
     if (conversion) return classArgumentAddress(context, { kind: AstKind.CALL, span: expression.span, callArguments: [], callee: { kind: AstKind.MEMBER_ACCESS, span: expression.span, object: expression, member: conversion, arrow: false } }, size, type);
     if (constructed) return built([expression]);
     throw new Error(`no conversion from '${programAnalysis.typeKey(given)}' to '${programAnalysis.typeKey(type)}'`);
+}
+/** The arguments that build an object of a class where it stands: a braced list, or a temporary of that very class. A temporary of another class is a value to convert. */
+export function inPlaceArguments(context: FunctionEmissionContext, expression: Expression, type: TypeSpec): Expression[] | null {
+    if (expression.kind === AstKind.INITIALIZER_LIST) return expression.expressions;
+    if (expression.kind === AstKind.CONSTRUCT && !context.programAnalysis.differentTypes(expression.type, type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS)) return expression.callArguments;
+    return null;
 }
 // Address of an argument: use an existing lvalue directly, or materialize a temporary matching the declaration's concrete parameter type.
 export function argAddr(context: FunctionEmissionContext, expression: Expression, size: number, type?: TypeSpec, copyConstScalar = false, spills?: ReferenceSpills): string {

@@ -120,7 +120,7 @@ export function emitDeclarationStatement(context: FunctionEmissionContext, state
                 }
                 const ctorArgs =
                     variableDeclaration.initializer &&
-                    (variableDeclaration.initializer.kind === AstKind.CONSTRUCT ||
+                    ((variableDeclaration.initializer.kind === AstKind.CONSTRUCT && !!context.lowering.inPlaceArguments(context, variableDeclaration.initializer, concrete)) ||
                         (variableDeclaration.initializer.kind === AstKind.CALL &&
                             variableDeclaration.initializer.callee.kind === AstKind.IDENTIFIER &&
                             (variableDeclaration.initializer.callee as any).name ===
@@ -156,16 +156,12 @@ export function emitDeclarationStatement(context: FunctionEmissionContext, state
                     }
                 }
                 if (variableDeclaration.initializer) {
-                    const src =
-                        context.lowering.resolveExpressionAddress(context, variableDeclaration.initializer)?.addr ??
-                        context.lowering.emitAddress(context, variableDeclaration.initializer);
-                    if (src) {
-                        context.lines.push(
-                            `    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", watIr.localGet(variableDeclaration.name, WatNodeType.I32), addrIr(src), watIr.i32Constant(byteSize)))}`,
-                        );
-                        return;
-                    }
-                    context.programAnalysis.warn(`unsupported struct-local initializer for '${variableDeclaration.name}'`, statement.span.line);
+                    // the initializer reaches the local as it would reach a parameter of its class: as that class, a base, or through a constructor or a conversion function.
+                    const src = context.lowering.argAddr(context, variableDeclaration.initializer, byteSize, concrete);
+                    context.lines.push(
+                        `    ${watIr.serializeWatNode(watIr.functionCall("$copyMem", watIr.localGet(variableDeclaration.name, WatNodeType.I32), addrIr(src), watIr.i32Constant(byteSize)))}`,
+                    );
+                    return;
                 }
                 context.lines.push(
                     `    ${watIr.serializeWatNode(watIr.functionCall("$setMem", watIr.localGet(variableDeclaration.name, WatNodeType.I32), watIr.i32Constant(byteSize), watIr.i32Constant(0)))}`,
