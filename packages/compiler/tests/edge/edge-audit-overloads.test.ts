@@ -160,16 +160,41 @@ const EVERY_ARGUMENT: Rows = {
     "uint128 and a scalar wider than int, cut to an int": [[], `uint128 a(0, 4294967311); uint64 c = 4294967302; ${result("(a & c).low")}`, 6n],
     "uint128 shifted by a scalar wider than int": [[], `uint128 a(0, 64); uint64 c = 4294967298; ${result("(a >> c).low")}`, 16n],
     "uint128 and a negative int": [[], `uint128 a(7, 12); sint32 c = -4; ${result("(a & c).low + (a & c).high * 100")}`, 12n],
+    "a method that returns a uint128, added to": [["struct Box { uint64 kept; uint128 wide() const { return uint128(1, 5); } };"], `Box box; uint128 more(0, 3); ${result("(box.wide() + more).low + (box.wide() + more).high * 100")}`, 108n],
+    "overloads, one returns a uint128": [["struct Box { uint64 kept; uint128 wide(uint8 a) const { return uint128(1, 5); } uint64 wide(uint64 a) const { return 7; } };"], `Box box; ${SMALL_AND_BIG} uint128 more(0, 3); ${result("(box.wide(small) + more).low + (box.wide(big) + 1) * 100")}`, 808n],
+    "overloads, one returns a uint128, the scalar one first": [["struct Box { uint64 kept; uint64 wide(uint64 a) const { return 7; } uint128 wide(uint8 a) const { return uint128(1, 5); } };"], `Box box; ${SMALL_AND_BIG} uint128 more(0, 3); ${result("(box.wide(small) + more).low + (box.wide(big) + 1) * 100")}`, 808n],
+    "class-template overloads, one returns a uint128": [["template <typename T> struct Holder { T kept; uint128 wide(uint8 a) const { return uint128(1, 5); } uint64 wide(uint64 a) const { return 7; } };"], `Holder<uint64> box; ${SMALL_AND_BIG} uint128 more(0, 3); ${result("(box.wide(small) + more).low + (box.wide(big) + 1) * 100")}`, 808n],
     // runs after the rows that declare a DateAndTime of their own: a build must not leave its bodies in the class every later build reads.
     "the qpi DateAndTime, after a contract declared one": [[], `DateAndTime d; d.setDate(2025, 1, 1); ${result("d.getYear()")}`, 2025n],
     "an id built in place, passed to a helper": [["static uint64 low(const id& a) { return a.u64._0; }"], result("low(id(27, 0, 0, 0))"), 27n],
     "an id copied from an id": [[], `id one = id(27, 0, 0, 0); id two = id(one); ${result("two.u64._0")}`, 27n],
 };
 
+const ASK = "uint64 ask(uint8 small, uint64 big) const { return later(5, small) + later(5, big) * 10 + first(small) * 100 + first(big) * 1000 + count(1) * 10000 + count(1, 2) * 100000; }";
+const THROUGH_THIS = ASK.replace(/(later|first|count)\(/g, "this->$1(");
+const asked = (object: string) => `${SMALL_AND_BIG} ${result(`${object}.ask(small, big)`)}`;
+
+// a method calling another method of its own object: the same choice as a call on an object.
+const SIBLINGS: Rows = {
+    "by a bare name": [[`struct Box { uint64 kept; ${SET} ${ASK} };`], `Box box; ${asked("box")}`, 212121n],
+    "through this": [[`struct Box { uint64 kept; ${SET} ${THROUGH_THIS} };`], `Box box; ${asked("box")}`, 212121n],
+    "in a class template": [[`template <typename T> struct Holder { T kept; ${SET} ${ASK} };`], `Holder<uint64> box; ${asked("box")}`, 212121n],
+    "through this in a class template": [[`template <typename T> struct Holder { T kept; ${SET} ${THROUGH_THIS} };`], `Holder<uint64> box; ${asked("box")}`, 212121n],
+    "in a file-scope struct": [[], `OverEdgeBox box; ${asked("box")}`, 212121n, [`struct OverEdgeBox { uint64 kept; ${SET} ${ASK} };`]],
+    "from a derived struct to its base": [[BOX, "struct More : public Box { uint64 extra; uint64 ask(uint8 small, uint64 big) const { return later(5, small) + later(5, big) * 10 + first(small) * 100 + first(big) * 1000; } };"], `More more; ${asked("more")}`, 2121n],
+    "a method beside a method template": [["struct Box { uint64 kept; uint64 probe(uint64 a) const { return 1; } template <typename T> uint64 probe(T a) const { return 2; } uint64 ask(uint8 small, uint64 big) const { return probe(big) + probe(small) * 10; } };"], `Box box; ${asked("box")}`, 21n],
+    "the result is as wide as the body chosen": [["struct Box { uint64 kept; uint8 pick(uint64 a, uint8 b) const { return 200; } uint64 pick(uint64 a, uint64 b) const { return 1000; } uint64 ask(uint8 small, uint64 big) const { return (pick(5, small) + 200) + (pick(5, big) + 200); } };"], `Box box; ${asked("box")}`, 1600n],
+    "an argument that changes something runs once": [["static uint64 bump(uint64& counter) { counter += 1; return counter; }", "struct Box { uint64 kept; uint64 pick(uint64 a, uint8 b) const { return a; } uint64 pick(uint64 a, uint64 b) const { return a * 10; } uint64 ask(uint64& counter, uint64 big) const { return pick(bump(counter), big); } };"], `Box box; uint64 counter = 0; ${SMALL_AND_BIG} ${result("box.ask(counter, big) + counter * 1000")}`, 1010n],
+    "one overload calls the other": [["struct Box { uint64 kept; uint64 pick(uint64 a, uint64 b) const { return a + b; } uint64 pick(uint64 a, uint8 b) const { return pick(a, (uint64)b) * 10; } };"], `Box box; ${SMALL_AND_BIG} ${result("box.pick(big, small) + box.pick(big, big) * 1000")}`, 2020n],
+    "one method of the name": [["struct Box { uint64 kept; uint64 pick(uint64 a, uint64 b) const { return a + b; } uint64 ask(uint8 small) const { return pick(small, small); } };"], `Box box; ${SMALL_AND_BIG} ${result("box.ask(small)")}`, 2n],
+    "methods that write, given a reference": [["struct Box { uint64 kept; void put(uint64& out, uint8 b) { out = 1; kept = 5; } void put(uint64& out, uint64 b) { out = 2; kept = 6; } uint64 ask(uint8 small, uint64 big) { uint64 one = 0; uint64 two = 0; put(one, small); put(two, big); return one + two * 10 + kept * 100; } };"], `Box box; box.kept = 0; ${asked("box")}`, 621n],
+};
+
 const TABLES: Record<string, Rows> = {
     "a helper of the contract": HELPERS,
     "a method of a struct": METHODS,
     "a method by every argument": EVERY_ARGUMENT,
+    "a method called by a sibling": SIBLINGS,
     "an overload that calls another": BETWEEN,
     "a function and a template of one name": TEMPLATES,
     "definitions that share a line": ONE_LINE,
@@ -210,6 +235,10 @@ const REFUSED: Record<string, [members: string[], body: string, message: RegExp,
     "a struct method, two conversions at a later parameter": [[PARTS_LATER], `Box box; uint16 middle = 1; ${result("box.pick(5, middle)")}`, /ambiguous call to Box::pick/],
     "a struct method, each better in another argument": [["struct Box { uint64 kept; uint64 pick(uint8 a, uint64 b) const { return 1; } uint64 pick(uint64 a, uint8 b) const { return 2; } };"], `Box box; uint8 small = 1; ${result("box.pick(small, small)")}`, /ambiguous call to Box::pick/],
     "a struct method, a class where every overload takes a scalar": [[PAIR, PARTS_LATER], `Box box; Pair pair; ${result("box.pick(5, pair)")}`, /no overload of 'Box::pick' takes these arguments/],
+    "a sibling call, two conversions": [["struct Box { uint64 kept; uint64 pick(uint64 a, uint8 b) const { return 1; } uint64 pick(uint64 a, uint64 b) const { return 2; } uint64 ask(uint16 middle) const { return pick(5, middle); } };"], `Box box; uint16 middle = 1; ${result("box.ask(middle)")}`, /ambiguous call to Box::pick/],
+    "a sibling call, a class where every overload takes a scalar": [[PAIR, "struct Box { uint64 kept; uint64 pick(uint64 a, uint8 b) const { return 1; } uint64 pick(uint64 a, uint64 b) const { return 2; } uint64 ask(const Pair& pair) const { return pick(5, pair); } };"], `Box box; Pair pair; ${result("box.ask(pair)")}`, /no overload of 'Box::pick' takes these arguments/],
+    "a sibling call with an argument missing": [["struct Box { uint64 kept; uint64 pick(uint64 a, uint64 b) const { return a + b; } uint64 ask() const { return pick(1); } };"], `Box box; ${result("box.ask()")}`, /'pick' expects 2 argument\(s\) but got 1/],
+    "a sibling call with an argument missing, in a class template": [["template <typename T> struct Holder { T kept; uint64 pick(uint64 a, uint64 b) const { return a + b; } uint64 ask() const { return pick(1); } };"], `Holder<uint64> box; ${result("box.ask()")}`, /'pick' expects 2 argument\(s\) but got 1/],
     "a call that returns a value, assigned to": [["static uint64 pick(uint64 a) { return a; }"], `pick(1) = 5; ${result("7")}`, /assignment target is not a modifiable lvalue/],
     "a method that returns a value, assigned to": [["struct Box { uint64 kept; uint64 get() const { return kept; } };"], `Box box; box.get() = 5; ${result("7")}`, /unsupported assignment target/],
     "a call that returns a value, incremented": [["static uint64 pick(uint64 a) { return a; }"], `pick(1)++; ${result("7")}`, /operand of '\+\+' is not a modifiable lvalue/],

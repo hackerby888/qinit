@@ -1,10 +1,11 @@
 import { AstKind, BinaryOp, WatNodeType } from "../../../shared/enums";
 import { MATH_INTRINSIC_NAMES, symbolBaseName } from "../abi/tables";
 import { isUint128 } from "../memory/address-resolution";
-import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
-import type { TypeSpec, Expression, FunctionDecl } from "../../../ast";
+import { FunctionEmissionContext } from "../types";
+import type { TypeSpec, Expression } from "../../../ast";
 import * as watIr from "../wat-ir";
 import { compiledCallResult } from "./operator-overload";
+import { memberCallReturnType } from "./conversions";
 // Detect uint128 expressions that require 16-byte source-backed operations.
 export function isU128Expr(context: FunctionEmissionContext, expression: Expression): boolean {
     if (expression.kind === AstKind.PAREN) return isU128Expr(context, expression.expression);
@@ -47,46 +48,10 @@ export function isU128Expr(context: FunctionEmissionContext, expression: Express
             return isU128Expr(context, expression.left) || isU128Expr(context, expression.right);
         return false;
     }
-    // Trust declared method return types before attempting address resolution.
+    // a method call is a uint128 when the body the call picks returns one.
     if (expression.kind === AstKind.CALL && expression.callee.kind === AstKind.MEMBER_ACCESS) {
-        const obj = context.lowering.inspectExpressionAddress(context, expression.callee.object);
-        let ot: TypeSpec | null = obj?.type ?? null;
-        for (let index = 0; index < 8 && ot?.kind === AstKind.NAME; index++) {
-            const next = context.thisBind?.types.get(ot.name) ?? context.programAnalysis.typedefs.get(ot.name);
-            if (!next) break;
-            ot = next;
-        }
-        if (ot?.kind === AstKind.TEMPLATE_INSTANCE) {
-            const resolvedMethod = context.programAnalysis.resolveSourceMethodDefinition(
-                ot.name,
-                ot.callArguments,
-                expression.callee.member,
-                expression.callArguments.length,
-            );
-            if (resolvedMethod?.definition.returnType) {
-                return isUint128(
-                    context.programAnalysis,
-                    context.programAnalysis.substInBindings(
-                        context.programAnalysis.derefType(resolvedMethod.definition.returnType),
-                        resolvedMethod.ownerBindings,
-                    ),
-                );
-            }
-        }
-        const struct = ot ? context.programAnalysis.structOf(ot, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS) : null;
-        const fn = struct?.members.find(
-            (member) =>
-                member.kind === AstKind.FUNCTION &&
-                (member as FunctionDecl).name ===
-                    (
-                        expression.callee as Expression & {
-                            kind: AstKind.MEMBER_ACCESS;
-                        }
-                    ).member,
-        ) as FunctionDecl | undefined;
-        if (fn?.returnType) {
-            return isUint128(context.programAnalysis, fn.returnType);
-        }
+        const returned = memberCallReturnType(context, expression);
+        if (returned) return isUint128(context.programAnalysis, returned);
     }
     const resolvedAddress = context.lowering.inspectExpressionAddress(context, expression);
     return !!(resolvedAddress && isUint128(context.programAnalysis, resolvedAddress.type));

@@ -523,12 +523,12 @@ function ownParameterReturn(
     return deduced && deduced.width <= 8 ? { width: deduced.width, unsigned: deduced.unsigned } : null;
 }
 // what `ownerType::method(...)` gives this call.
-function methodCallInfo(context: FunctionEmissionContext, ownerType: TypeSpec | null | undefined, method: string, expression: Expression, onObject = false): ScalarInfo | null {
+function methodCallInfo(context: FunctionEmissionContext, ownerType: TypeSpec | null | undefined, method: string, expression: Expression, ranked = false): ScalarInfo | null {
     if (expression.kind !== AstKind.CALL && expression.kind !== AstKind.TEMPLATE_CALL) return null;
     const programAnalysis = context.programAnalysis;
     const argumentCount = expression.callArguments?.length;
-    // a call on an object is ranked by its arguments, as the call path ranks it; the other call paths still go by count.
-    const given = onObject ? argumentsOf(context, expression) : undefined;
+    // a call on an object or to a sibling is ranked by its arguments, as its call path ranks it; a static call still goes by count.
+    const given = ranked ? argumentsOf(context, expression) : undefined;
     const resolved = methodDefinition(programAnalysis, ownerType, method, argumentCount, given)?.resolved;
     const own = resolved ? ownParameterReturn(context, resolved.definition, resolved.ownerBindings, expression) : undefined;
     return own !== undefined ? own : declaredScalar(programAnalysis, methodReturnType(programAnalysis, ownerType, method, argumentCount, given));
@@ -562,7 +562,7 @@ function contextCallInfo(context: FunctionEmissionContext, expression: Expressio
     if (context.thisType) {
         const ownName = context.thisType.kind === AstKind.NAME || context.thisType.kind === AstKind.TEMPLATE_INSTANCE ? context.thisType.name : null;
         const owner = qualifier === null || qualifier === ownName ? context.thisType : context.thisBind?.types.get(qualifier);
-        const sibling = methodCallInfo(context, owner, method, expression);
+        const sibling = methodCallInfo(context, owner, method, expression, owner === context.thisType);
         if (sibling) return sibling;
     }
     const set = programAnalysis.helperOverloads.get(nm);

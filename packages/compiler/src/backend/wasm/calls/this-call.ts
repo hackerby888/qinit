@@ -51,7 +51,7 @@ export function emitThisCall(
         }
         const methodArgumentOperands = cm.functionParameters.map((fp, index) => {
             const methodArgument = expression.callArguments[index] ?? fp.defaultValue;
-            if (!methodArgument) return fp.isAddr ? "(i32.const 0)" : "(i64.const 0)";
+            if (!methodArgument) throw new Error(`${target.name}::hash is missing required argument ${index + 1}`);
             if (!fp.isAddr) return context.lowering.emitValue(context, methodArgument);
             const direct = context.lowering.emitAddress(context, methodArgument);
             if (direct) return direct;
@@ -68,12 +68,14 @@ export function emitThisCall(
     }
     // Compile sibling calls against this container instance.
     const methodNameOnly = methodName.startsWith(`${context.thisType.name}::`) ? methodName.slice(context.thisType.name.length + 2) : methodName;
-    const cm = compileContainerMethod(context.programAnalysis, context.thisType, methodNameOnly, expression.callArguments.length);
+    const ownerName = context.thisType.name;
+    const argumentTypes = () => expression.callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument));
+    const cm = compileContainerMethod(context.programAnalysis, context.thisType, methodNameOnly, expression.callArguments.length, argumentTypes);
     if (!cm) return null;
     const spills: ReferenceSpills = new Map();
     const methodArgumentOperands = cm.functionParameters.map((fp, fnParamIndex) => {
         const methodArgument = expression.callArguments[fnParamIndex] ?? fp.defaultValue;
-        if (!methodArgument) return fp.isAddr ? "(i32.const 0)" : "(i64.const 0)";
+        if (!methodArgument) throw new Error(`${ownerName}::${methodNameOnly} is missing required argument ${fnParamIndex + 1}`);
         if (methodArgument.kind === AstKind.NULLPTR_LITERAL) return fp.isAddr ? "(i32.const 0)" : "(i64.const 0)";
         if (!fp.isAddr) return context.lowering.emitValue(context, methodArgument);
         // a scalar local given to a mutable reference is asked first: emitAddress would answer with a member of the same name.
