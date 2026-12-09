@@ -7,9 +7,8 @@ import { reportUnsupported } from "../../../semantics/unsupported";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression, VariableDecl } from "../../../ast";
 import * as watIr from "../wat-ir";
-import { tryLowerOverloadedOperator } from "./operator-overload";
+import { operatorUse, tryLowerOverloadedOperator } from "./operator-overload";
 // value (rvalue) codegen — produces an i64
-const LVALUE_OPERAND_KINDS: ReadonlySet<AstKind> = new Set([AstKind.IDENTIFIER, AstKind.MEMBER_ACCESS, AstKind.SUBSCRIPT]);
 
 // A cast names its target type, which inside an instantiated method can be a template parameter.
 function castTypeName(context: FunctionEmissionContext, type: TypeSpec | undefined): string | undefined {
@@ -179,9 +178,8 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
             return watIr.i64Constant(0);
         }
         case AstKind.SUBSCRIPT: {
-            const subscripted = LVALUE_OPERAND_KINDS.has(expression.object.kind)
-                ? tryLowerOverloadedOperator(context, "operator[]", expression.object, expression.index)
-                : null;
+            // the held target of `op=` or `++` was run when it was held; its value is what sits at that address.
+            const subscripted = !context.heldLvalues?.has(expression) ? tryLowerOverloadedOperator(context, "operator[]", expression.object, expression.index) : null;
             if (subscripted) return subscripted;
             const resolvedAddress = context.lowering.resolveExpressionAddress(context, expression);
             if (resolvedAddress && resolvedAddress.size <= 8)
@@ -256,8 +254,8 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
                 if (!resolvedAddress) throw new Error(`cannot take the address of this expression as a value`);
                 return watIr.operation("i64.extend_i32_u", addrIr(resolvedAddress.addr));
             }
-            // Only a settled lvalue is safe to ask for a type: resolving a call materializes it, emitting the call before we know an overload wants it.
-            if (LVALUE_OPERAND_KINDS.has(expression.argument.kind)) {
+            // whatever the class declared wins, for an operand of any shape: `-box`, `-(box)`, `-(*this)`, `-make()`.
+            if (operatorUse(expression)) {
                 const overloaded = tryLowerOverloadedOperator(context, `operator${expression.operator}`, expression.argument);
                 if (overloaded) return overloaded;
             }
@@ -282,21 +280,27 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
             }
         }
         case AstKind.PREFIX_OP:
+        case AstKind.POSTFIX_OP: {
+            // a class steps through the operator it declares, and the value is what that operator hands back.
+            const overloaded = tryLowerOverloadedOperator(context, `operator${expression.operator}`, expression.argument, operatorUse(expression)!.operands[1]);
+            if (overloaded) return overloaded;
+            if (expression.kind === AstKind.POSTFIX_OP) {
+                // x++ / x-- as a value: capture the old value, then apply — the expression evaluates to the old.
+                return context.lowering.withHeldLvalue(context, expression.argument, () => {
+                    const oldValueLocal = context.lowering.newValueTmp(context);
+                    context.lines.push(`    ${watIr.serializeWatNode(watIr.localSet(oldValueLocal, lowerValueExpression(context, expression.argument)))}`);
+                    const stepExpression = context.lowering.emitIncrementOrDecrement(context, expression);
+                    if (stepExpression) context.lines.push(`    ${stepExpression}`);
+                    return watIr.localGet(oldValueLocal, WatNodeType.I64);
+                });
+            }
             // ++x / --x as a value: apply in place (as a side-effect line), then yield the new value. The operand is held, so the step and the read evaluate it once.
             return context.lowering.withHeldLvalue(context, expression.argument, () => {
                 const emittedText = context.lowering.emitIncrementOrDecrement(context, expression);
                 if (emittedText) context.lines.push(`    ${emittedText}`);
                 return lowerValueExpression(context, expression.argument);
             });
-        case AstKind.POSTFIX_OP:
-            // x++ / x-- as a value: capture the old value, then apply — the expression evaluates to the old.
-            return context.lowering.withHeldLvalue(context, expression.argument, () => {
-                const oldValueLocal = context.lowering.newValueTmp(context);
-                context.lines.push(`    ${watIr.serializeWatNode(watIr.localSet(oldValueLocal, lowerValueExpression(context, expression.argument)))}`);
-                const stepExpression = context.lowering.emitIncrementOrDecrement(context, expression);
-                if (stepExpression) context.lines.push(`    ${stepExpression}`);
-                return watIr.localGet(oldValueLocal, WatNodeType.I64);
-            });
+        }
         case AstKind.TERNARY: {
             // Use select only when both ternary arms are pure and non-trapping.
             const cv = context.lowering.usualConversion(context, expression.then, expression.else_);

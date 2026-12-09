@@ -5,7 +5,7 @@ import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression, StructDecl, FunctionDecl } from "../../../ast";
 import * as watIr from "../wat-ir";
 import { addrIr } from "./memory-operations";
-import { classOperandName, overloadedOperatorAddress } from "../expressions/operator-overload";
+import { classOperandName, operatorUse, overloadedOperatorAddress } from "../expressions/operator-overload";
 // Address of an lvalue or a materializable aggregate. Returns null if not addressable.
 export function emitAddress(context: FunctionEmissionContext, expression: Expression): string | null {
     if (expression.kind === AstKind.IDENTIFIER && expression.name === "SELF") return "(call $self_id)";
@@ -213,11 +213,12 @@ export function emitAddress(context: FunctionEmissionContext, expression: Expres
         if (hinfo?.retAgg) return context.lowering.emitAggHelperCall(context, call, hinfo);
     }
     // An operator returning its own class produces an rvalue with no home, like the uint128 branch above but unnamed: the slot the body wrote is its address.
-    if (expression.kind === AstKind.BINARY_OP) {
+    const use = operatorUse(expression);
+    if (use) {
         const cached = context.materializedCalls?.get(expression);
         if (cached) return cached.addr;
 
-        const operatorAddress = overloadedOperatorAddress(context, `operator${expression.operator}`, expression.left, expression.right);
+        const operatorAddress = overloadedOperatorAddress(context, use.name, use.operands);
 
         if (operatorAddress) {
             const className = classOperandName(context, expression);

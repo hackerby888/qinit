@@ -1,13 +1,16 @@
-import { AstKind, BinaryOp, WatNodeType } from "../../../shared/enums";
+import { AstKind, UnaryOp, UnsupportedFeature, WatNodeType } from "../../../shared/enums";
 import type { Expression, FunctionDecl, FunctionTemplateDecl, StructDecl, TypeSpec } from "../../../ast";
 import * as watIr from "../wat-ir";
 import { EMPTY_TEMPLATE_BINDINGS, type CompiledHelperMetadata, type FunctionEmissionContext } from "../types";
 import type { ProgramAnalysis } from "../../../semantics/program-analysis";
-import type { TemplateBindings } from "../../../semantics/types";
-import { addrIr, narrowCastIr } from "../memory/memory-operations";
+import type { ResolvedSourceMethod, TemplateBindings } from "../../../semantics/types";
+import { addrIr, isSignedScalarType, lowerScalarLoad, narrowCastIr } from "../memory/memory-operations";
 import { aheadOfExpression, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
 import { compileLibraryFunction } from "../calls/library-function-compiler";
 import { helperCallOps } from "../calls/library-call";
+import { rankOverloads } from "../calls/overload-ranking";
+import { methodReturnType } from "./conversions";
+import { unsupportedError } from "../../../semantics/unsupported";
 
 // C++ resolves every operator through overload resolution, so the lowering asks the type what it declared: members first, then non-members at namespace scope.
 // m256i is the exception — its operators are declared at namespace scope too, but their bodies are x86 intrinsics the caller substitutes for instead.
@@ -28,20 +31,6 @@ export function concreteType(context: FunctionEmissionContext, type: TypeSpec | 
 
     return resolved;
 }
-
-// Arithmetic keeps the class of its operands; a comparison or logical operator yields `bool` whatever its operands were, so those carry no class through.
-const VALUE_PRESERVING_OPERATORS: ReadonlySet<string> = new Set([
-    BinaryOp.ADD,
-    BinaryOp.SUBTRACT,
-    BinaryOp.MULTIPLY,
-    BinaryOp.DIVIDE,
-    BinaryOp.MODULO,
-    BinaryOp.BITWISE_AND,
-    BinaryOp.BITWISE_OR,
-    BinaryOp.BITWISE_XOR,
-    BinaryOp.SHIFT_LEFT,
-    BinaryOp.SHIFT_RIGHT,
-]);
 
 // A helper call's declared return type, read from the index — never through lookupHelper, which compiles the helper: typing an operand must not emit code.
 function helperResultType(context: FunctionEmissionContext, expression: Expression): TypeSpec | null {
@@ -113,8 +102,10 @@ export function classOperandName(context: FunctionEmissionContext, expression: E
 
 // $memeq/$m256_lt stand in for m256.h's operators, so they key on the type rather than a 32-byte size — a user struct of that width keeps its own operator.
 export function isM256Operand(context: FunctionEmissionContext, expression: Expression): boolean {
-    const name = classOperandName(context, expression);
+    return isM256Class(classOperandName(context, expression));
+}
 
+function isM256Class(name: string | null): boolean {
     if (!name) {
         return false;
     }
@@ -125,12 +116,24 @@ export function isM256Operand(context: FunctionEmissionContext, expression: Expr
     return unqualified === "m256i" || unqualified === "id";
 }
 
+type ClassType = TypeSpec & { kind: AstKind.NAME | AstKind.TEMPLATE_INSTANCE };
+
+/** The operator an expression spells, and its operands: `a + b`, `-a`, `++a`, and `a++`, which names the form that takes an int. */
+export function operatorUse(expression: Expression): { name: string; operands: Expression[] } | null {
+    if (expression.kind === AstKind.BINARY_OP) return { name: `operator${expression.operator}`, operands: [expression.left, expression.right] };
+    // `this` is a pointer, so `*this` is never the class's own `operator*`.
+    if (expression.kind === AstKind.UNARY_OP && expression.operator !== UnaryOp.ADDRESS_OF && expression.argument.kind !== AstKind.THIS) return { name: `operator${expression.operator}`, operands: [expression.argument] };
+    if (expression.kind === AstKind.PREFIX_OP) return { name: `operator${expression.operator}`, operands: [expression.argument] };
+    if (expression.kind === AstKind.POSTFIX_OP) return { name: `operator${expression.operator}`, operands: [expression.argument, { kind: AstKind.INT_LITERAL, value: "0", span: expression.span }] };
+    return null;
+}
+
 /** The class an operand belongs to, template arguments intact: `K<uint16>` and `K<uint64>` share a name, and a body without them reads wrong widths. */
 export function classOperandType(
     context: FunctionEmissionContext,
     expression: Expression,
     depth = 0,
-): (TypeSpec & { kind: AstKind.NAME | AstKind.TEMPLATE_INSTANCE }) | null {
+): ClassType | null {
     if (depth < 8) {
         if (expression.kind === AstKind.PAREN) {
             return classOperandType(context, expression.expression, depth + 1);
@@ -142,8 +145,14 @@ export function classOperandType(
             return classOperandType(context, expression.expression, depth + 1);
         }
 
-        if (expression.kind === AstKind.BINARY_OP && VALUE_PRESERVING_OPERATORS.has(expression.operator)) {
-            return classOperandType(context, expression.left, depth + 1) ?? classOperandType(context, expression.right, depth + 1);
+        const use = operatorUse(expression);
+
+        if (use) {
+            const classes = use.operands.map((operand) => classOperandType(context, operand, depth + 1));
+            const declared = concreteType(context, chosenResultType(context, use.name, use.operands, classes));
+
+            // the operator a class declares says what comes back: a class, or a number, which is none.
+            if (declared) return (declared.kind === AstKind.NAME && context.programAnalysis.isAggregateType(declared)) || declared.kind === AstKind.TEMPLATE_INSTANCE ? (declared as ClassType) : null;
         }
 
         if (expression.kind === AstKind.TERNARY) {
@@ -264,6 +273,7 @@ function callOperator(
 ): {
     node: watIr.WatNode | null;
     aggregate: boolean;
+    referent?: TypeSpec;
 } | null {
     const selfAddress = context.lowering.emitAddress(context, self);
 
@@ -280,17 +290,11 @@ function callOperator(
         return null;
     }
 
-    return { node: compiledCallResult(context, compiled, `${owner.name}::${operatorName}`), aggregate: !!compiled.retDest };
+    return { node: compiledCallResult(context, compiled, `${owner.name}::${operatorName}`), aggregate: !!compiled.retDest, referent: compiled.cm.retKind === WatNodeType.I32 ? compiled.cm.retType : undefined };
 }
 
 // The class an operator is resolved on, or null when the operand has none.
-function operatorTarget(
-    context: FunctionEmissionContext,
-    operatorName: string,
-    left: Expression,
-    arity: number,
-): (TypeSpec & { kind: AstKind.NAME | AstKind.TEMPLATE_INSTANCE }) | null {
-    const leftClass = classOperandType(context, left);
+function operatorTarget(context: FunctionEmissionContext, operatorName: string, leftClass: ClassType | null, arity: number): ClassType | null {
     if (!leftClass) return null;
 
     // The operator may be declared on a base, or under the unqualified spelling of a namespaced class; the operand keeps its own arguments either way.
@@ -304,13 +308,19 @@ function operatorTarget(
     return owner.name === leftClass.name ? leftClass : owner;
 }
 
-/** The address of an overloaded operator's result for a body returning its class by value; null when no candidate applies or the result is a scalar. */
-export function overloadedOperatorAddress(context: FunctionEmissionContext, operatorName: string, left: Expression, right?: Expression): string | null {
-    const operands = right ? [right] : [];
-    const owner = operatorTarget(context, operatorName, left, operands.length);
-    const called = owner ? callOperator(context, owner, operatorName, left, operands) : null;
+/** The address of an overloaded operator's result, for a body that hands back a class or a reference; null when no candidate applies or the result is a number. */
+export function overloadedOperatorAddress(context: FunctionEmissionContext, operatorName: string, operands: Expression[]): string | null {
+    const { owner, free } = chosenOperator(context, operatorName, operands);
 
-    return called?.aggregate && called.node ? watIr.serializeWatNode(called.node) : null;
+    if (owner) {
+        const called = callOperator(context, owner, operatorName, operands[0], operands.slice(1));
+
+        return (called?.aggregate || called?.referent) && called.node ? watIr.serializeWatNode(called.node) : null;
+    }
+
+    const info = free ? compiledFreeOperator(context, free, operands) : null;
+
+    return info?.retAgg ? emitFreeOperatorCall(context, info, operands) : null;
 }
 
 /** Turn a callCompiled result into the value node its return kind implies. */
@@ -376,15 +386,19 @@ function parameterAccepts(context: FunctionEmissionContext, parameterType: TypeS
     return declared.name === operandClass || (operand?.kind === AstKind.NAME && declared.name === operand.name);
 }
 
+interface FreeOperator {
+    key: string;
+    declaration: FunctionDecl;
+    owner?: StructDecl;
+}
+
 /** A non-member operator at namespace scope — the only way to give a comparison to a type you do not own; keys and lowering reuse the free-call path.
- *  Candidates are filtered by parameter type, not ranked: `operator==` is declared many times, and ranking answers a two-word struct with a 32-byte compare. */
-function freeOperatorDeclaration(
-    context: FunctionEmissionContext,
-    operatorName: string,
-    operands: Expression[],
-): { key: string; declaration: FunctionDecl; owner?: StructDecl } | null {
+ *  Candidates are first filtered by the class of each operand: `operator==` is declared many times, and ranking them all answers a two-word struct with a 32-byte compare.
+ *  Several that take operands of these classes are then ranked on every operand, as a function call is. */
+function freeOperatorDeclaration(context: FunctionEmissionContext, operatorName: string, operands: Expression[], classes: Array<ClassType | null> = operands.map((operand) => classOperandType(context, operand))): FreeOperator | null {
     const programAnalysis = context.programAnalysis;
-    const operandClasses = operands.map((operand) => classOperandName(context, operand));
+    const operandClasses = classes.map((operand) => operand?.name ?? null);
+    const accepted: FreeOperator[] = [];
 
     // Only a class operand can name a user-declared operator; an all-scalar expression is the built-in.
     if (!operandClasses.some((name) => name !== null)) {
@@ -392,7 +406,7 @@ function freeOperatorDeclaration(
     }
 
     // m256.h declares its operators at namespace scope too, but their bodies are x86 intrinsics this backend substitutes for, so claiming one answers nothing.
-    if (operands.some((operand) => isM256Operand(context, operand))) {
+    if (operandClasses.some(isM256Class)) {
         return null;
     }
 
@@ -405,7 +419,7 @@ function freeOperatorDeclaration(
             }
 
             if (declaration.params.every((parameter, index) => parameterAccepts(context, parameter.type, operandClasses[index]))) {
-                return { key, declaration };
+                accepted.push({ key, declaration });
             }
         }
     }
@@ -421,17 +435,71 @@ function freeOperatorDeclaration(
 
             const declaration = member.declaration;
 
-            if (declaration.name !== operatorName || declaration.params.length !== operands.length || !declaration.body) {
+            // both operands of one class name the friend twice.
+            if (declaration.name !== operatorName || declaration.params.length !== operands.length || !declaration.body || accepted.some((found) => found.declaration === declaration)) {
                 continue;
             }
 
             if (declaration.params.every((parameter, index) => parameterAccepts(context, parameter.type, operandClasses[index]))) {
-                return { key: `${operandClass}::${operatorName}`, declaration, owner };
+                accepted.push({ key: `${operandClass}::${operatorName}`, declaration, owner });
             }
         }
     }
 
-    return null;
+    if (accepted.length < 2) return accepted[0] ?? null;
+
+    const ranked = rankOverloads(programAnalysis, accepted.map((found) => ({ found, params: found.declaration.params })), operands.map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+
+    if (!ranked) return null;
+    if (ranked.tied) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, operands[0].span, operatorName);
+
+    return ranked.candidate.found;
+}
+
+/** The function a use of an operator names: a member of the left operand's class, or a non-member. C++ ranks the two kinds as one overload set. Neither leaves the built-in operator. Emits nothing. */
+function chosenOperator(context: FunctionEmissionContext, operatorName: string, operands: Expression[], classes: Array<ClassType | null> = operands.map((operand) => classOperandType(context, operand))): { owner: ClassType | null; free: FreeOperator | null } {
+    const programAnalysis = context.programAnalysis;
+    const named = operatorTarget(context, operatorName, classes[0], operands.length - 1);
+    let offered: ResolvedSourceMethod[] = [];
+    const only = named ? programAnalysis.resolveSourceMethodDefinition(named.name, named.kind === AstKind.TEMPLATE_INSTANCE ? named.callArguments : [], operatorName, operands.length - 1, (viable) => (offered = viable)[0]) : null;
+    // one name spells two operators (`-a` and `a - b`, `++a` and `a++`): a member is one only when a body takes this many operands.
+    const bodies = (offered.length ? offered : only ? [only] : []).filter((method) => {
+        const parameters = method.definition.functionParameters ?? [];
+        const firstDefault = parameters.findIndex((parameter) => parameter.defaultValue !== undefined);
+
+        return operands.length - 1 <= parameters.length && operands.length - 1 >= (firstDefault < 0 ? parameters.length : firstDefault);
+    });
+    const owner = bodies.length ? named : null;
+    const free = freeOperatorDeclaration(context, operatorName, operands, classes);
+
+    if (!owner || !free) return { owner, free: owner ? null : free };
+
+    // a member takes its object as one more operand, of its own class.
+    const members = bodies.map((method) => ({
+        free: false,
+        params: [{ type: owner as TypeSpec }, ...(method.definition.functionParameters ?? []).map((parameter) => ({ type: programAnalysis.substInBindings(programAnalysis.derefType(parameter.type), method.ownerBindings), defaultValue: parameter.defaultValue }))],
+    }));
+    const ranked = rankOverloads(programAnalysis, [{ free: true, params: free.declaration.params }, ...members], operands.map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+
+    // a tie stays with the member, as before; clang refuses that contract.
+    return ranked && !ranked.tied && ranked.candidate.free ? { owner: null, free } : { owner, free: null };
+}
+
+// what the chosen operator declares it hands back, a reference read through; null when the built-in applies.
+function chosenResultType(context: FunctionEmissionContext, operatorName: string, operands: Expression[], classes?: Array<ClassType | null>): TypeSpec | null {
+    const { owner, free } = chosenOperator(context, operatorName, operands, classes);
+
+    if (free) return context.programAnalysis.derefType(free.declaration.returnType);
+    if (!owner) return null;
+
+    return methodReturnType(context.programAnalysis, owner, operatorName, operands.length - 1, { types: () => operands.slice(1).map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), explicit: [] });
+}
+
+/** The type an expression has when an operator a class declares takes it; null when the built-in operator applies. Emits nothing. */
+export function operatorResultType(context: FunctionEmissionContext, expression: Expression): TypeSpec | null {
+    const use = operatorUse(expression);
+
+    return use ? chosenResultType(context, use.name, use.operands) : null;
 }
 
 // Whether the non-member equality chosen for these operands yields bool, the same condition the member path checks before rewriting `!=`.
@@ -474,47 +542,61 @@ function operatorArgumentNodes(context: FunctionEmissionContext, info: CompiledH
     });
 }
 
-function tryLowerFreeOperator(context: FunctionEmissionContext, operatorName: string, operands: Expression[]): watIr.WatNode | null {
-    const found = freeOperatorDeclaration(context, operatorName, operands);
+// a non-member operator compiled; nothing of the call is emitted.
+function compiledFreeOperator(context: FunctionEmissionContext, found: FreeOperator, operands: Expression[]): CompiledHelperMetadata | null {
+    return found.owner
+        ? context.lowering.compileLibraryFunctionInstance(context, friendDefinition(found.key, found.declaration), operands)
+        : compileLibraryFunction(context.programAnalysis, found.key, found.declaration, `${found.key}@${context.programAnalysis.declarationId(found.declaration.body!)}`);
+}
 
-    if (found) {
-        const info = found.owner
-            ? context.lowering.compileLibraryFunctionInstance(context, friendDefinition(found.key, found.declaration), operands)
-            : compileLibraryFunction(context.programAnalysis, found.key, found.declaration, `${found.key}@${context.programAnalysis.declarationId(found.declaration.body!)}`);
+// run a non-member operator as a statement. A class it returns lands in a block of its own, whose address is handed back.
+function emitFreeOperatorCall(context: FunctionEmissionContext, info: CompiledHelperMetadata, operands: Expression[]): string | null {
+    const { operands: lowered, spills } = helperCallOps(context, info, operands);
+    const destination = info.retAgg ? context.lowering.allocateScratchSlot(context, info.retAgg) : null;
+    const call = `(call ${info.label} ${destination ? `${destination} ` : ""}${lowered})`;
 
-        // An operator in an expression has to produce a value; an aggregate return is an address and belongs on the address path, which asks separately.
-        if (info && !info.retAgg && info.retIsValue) {
-            // A library function returns on the i64 value channel, so the operator's result is one too.
-            const signature = { params: info.params.map((parameter) => parameter.wasmType), res: WatNodeType.I64 };
-            const spills: ReferenceSpills = new Map();
-            const call = watIr.functionCallWithSignature(signature, info.label, ...operatorArgumentNodes(context, info, operands, spills));
+    context.lines.push(`    ${callThenWriteBacks(context, info.retIsValue ? `(drop ${call})` : call, WatNodeType.VOID, spills)}`);
+    return destination;
+}
 
-            if (!spills.size) return call;
+function lowerFreeOperator(context: FunctionEmissionContext, found: FreeOperator, operands: Expression[]): watIr.WatNode | null {
+    const info = compiledFreeOperator(context, found, operands);
 
-            return watIr.rawWatNode(aheadOfExpression(context, callThenWriteBacks(context, watIr.serializeWatNode(call), WatNodeType.I64, spills)), WatNodeType.I64, "operator call that reads back");
-        }
-    }
+    // An operator in an expression has to produce a value; an aggregate return is an address and belongs on the address path, which asks separately.
+    if (!info || info.retAgg || !info.retIsValue) return null;
 
-    return null;
+    // A library function returns on the i64 value channel, so the operator's result is one too.
+    const signature = { params: info.params.map((parameter) => parameter.wasmType), res: WatNodeType.I64 };
+    const spills: ReferenceSpills = new Map();
+    const call = watIr.functionCallWithSignature(signature, info.label, ...operatorArgumentNodes(context, info, operands, spills));
+
+    if (!spills.size) return call;
+
+    return watIr.rawWatNode(aheadOfExpression(context, callThenWriteBacks(context, watIr.serializeWatNode(call), WatNodeType.I64, spills)), WatNodeType.I64, "operator call that reads back");
 }
 
 export function tryLowerOverloadedOperator(context: FunctionEmissionContext, operatorName: string, left: Expression, right?: Expression): watIr.WatNode | null {
-    const operands = right ? [right] : [];
-    const owner = operatorTarget(context, operatorName, left, operands.length);
+    const operands = right ? [left, right] : [left];
+    const { owner, free } = chosenOperator(context, operatorName, operands);
 
     if (owner) {
-        const called = callOperator(context, owner, operatorName, left, operands);
+        const called = callOperator(context, owner, operatorName, left, operands.slice(1));
         const result = called?.node ?? null;
+
+        // a reference to a number is read through: the value is what stands at the address the body handed back.
+        if (result && called?.referent && !context.programAnalysis.isAggregateType(called.referent)) {
+            return lowerScalarLoad(watIr.serializeWatNode(result), context.programAnalysis.sizeOfType(called.referent, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS), isSignedScalarType(called.referent, context.programAnalysis));
+        }
 
         // A comparison body returns `bit`, modelled as a scalar, so an i32 result widens to the i64 value channel; an aggregate result stays an address.
         return result && !called?.aggregate && result.ty === WatNodeType.I32 ? watIr.operation("i64.extend_i32_u", result) : result;
     }
 
-    // No member candidate: a non-member operator is an ordinary namespace function, so resolve and call it as one. Only reached after member lookup missed.
-    const free = tryLowerFreeOperator(context, operatorName, right ? [left, right] : [left]);
+    // A non-member operator is an ordinary namespace function, so it is called as one.
+    const lowered = free ? lowerFreeOperator(context, free, operands) : null;
 
-    if (free) {
-        return free;
+    if (lowered) {
+        return lowered;
     }
 
     if (!right) {
@@ -534,12 +616,11 @@ export function tryLowerOverloadedOperator(context: FunctionEmissionContext, ope
 }
 
 // an operator a class declares is a call, so a statement runs it although nothing reads the result; false when nothing declares one for these operands.
-export function emitOverloadedOperatorStatement(context: FunctionEmissionContext, operatorName: string, left: Expression, right?: Expression): boolean {
-    const operands = right ? [right] : [];
-    const owner = operatorTarget(context, operatorName, left, operands.length);
+export function emitOverloadedOperatorStatement(context: FunctionEmissionContext, operatorName: string, operands: Expression[]): boolean {
+    const { owner, free } = chosenOperator(context, operatorName, operands);
 
     if (owner) {
-        const called = callOperator(context, owner, operatorName, left, operands);
+        const called = callOperator(context, owner, operatorName, operands[0], operands.slice(1));
 
         if (!called) return false;
 
@@ -548,20 +629,10 @@ export function emitOverloadedOperatorStatement(context: FunctionEmissionContext
         return true;
     }
 
-    const found = freeOperatorDeclaration(context, operatorName, [left, ...operands]);
-
-    if (!found) return false;
-
-    const info = found.owner
-        ? context.lowering.compileLibraryFunctionInstance(context, friendDefinition(found.key, found.declaration), [left, ...operands])
-        : compileLibraryFunction(context.programAnalysis, found.key, found.declaration, `${found.key}@${context.programAnalysis.declarationId(found.declaration.body!)}`);
+    const info = free ? compiledFreeOperator(context, free, operands) : null;
 
     if (!info) return false;
 
-    const { operands: lowered, spills } = helperCallOps(context, info, [left, ...operands]);
-    const destination = info.retAgg ? `${context.lowering.allocateScratchSlot(context, info.retAgg)} ` : "";
-    const call = `(call ${info.label} ${destination}${lowered})`;
-
-    context.lines.push(`    ${callThenWriteBacks(context, info.retIsValue ? `(drop ${call})` : call, WatNodeType.VOID, spills)}`);
+    emitFreeOperatorCall(context, info, operands);
     return true;
 }

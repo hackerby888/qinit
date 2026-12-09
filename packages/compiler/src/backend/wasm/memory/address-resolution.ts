@@ -224,7 +224,8 @@ export function resolveExpressionAddress(context: FunctionEmissionContext, expre
             elemType = base.type.pointee;
             readOnly = elemType.kind === AstKind.CONST ? POINTS_AT_CONST : undefined;
         }
-        if (!baseAddr || !elemType) return null;
+        // any other object is asked for the `operator[]` its class declares, as the method call it is.
+        if (!baseAddr || !elemType) return base ? context.lowering.resolveContainerElem(context, subscriptCall(expression)) : null;
         const elemSize = context.programAnalysis.sizeOfType(elemType, context.thisBind);
         const idx = `(i32.mul (i32.wrap_i64 ${context.lowering.emitValue(context, expression.index)}) (i32.const ${elemSize}))`;
         return {
@@ -482,6 +483,10 @@ export function withHeldLvalue<Result>(context: FunctionEmissionContext, operand
         holding.delete(operand);
     }
 }
+/** `object[index]` as the call `object.operator[](index)`, which is what it is on a class. */
+export function subscriptCall(expression: Expression & { kind: AstKind.SUBSCRIPT }): Expression & { kind: AstKind.CALL } {
+    return { kind: AstKind.CALL, callee: { kind: AstKind.MEMBER_ACCESS, object: expression.object, member: "operator[]", arrow: false, span: expression.span }, callArguments: [expression.index], span: expression.span };
+}
 export function resolveInParentStruct(context: FunctionEmissionContext, type: TypeSpec, parent: ResolvedAddress): TypeSpec {
     const declaration =
         parent.type?.kind === AstKind.INLINE_STRUCT
@@ -495,6 +500,15 @@ export function resolveInParentStruct(context: FunctionEmissionContext, type: Ty
             StructDecl | undefined;
         return structDeclaration ? { kind: AstKind.INLINE_STRUCT, struct: structDeclaration } : null;
     };
+    // a struct the index knows under its owner's name keeps that name, so a method called on the field is found as on any other object.
+    // ponytail: a struct that shares its bare name with another keeps its declaration, because method lookup by name finds the other; goes when a name carries its scope to the method tables.
+    const named = (struct: StructDecl): TypeSpec => {
+        const bindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
+        const qualified = parent.type?.kind === AstKind.NAME && struct.name ? `${parent.type.name}::${struct.name}` : null;
+        const known = qualified && context.programAnalysis.structByName(qualified, bindings) === struct && context.programAnalysis.structByName(struct.name, bindings) === struct;
+        return known ? { kind: AstKind.NAME, name: qualified } : { kind: AstKind.INLINE_STRUCT, struct };
+    };
+    if (type.kind === AstKind.INLINE_STRUCT) return named(type.struct);
     if (type.kind === AstKind.NAME) {
         return nestedOf(type.name) ?? type;
     }

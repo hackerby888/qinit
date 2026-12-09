@@ -60,6 +60,7 @@ export interface FunctionLoweringServices {
     promoteInfo: typeof import("../expressions/conversions").promoteInfo;
     callNamesObject: typeof import("../expressions/conversions").callNamesObject;
     resolveContainerElem: typeof import("../memory/construction").resolveContainerElem;
+    operatorResultType: typeof import("../expressions/operator-overload").operatorResultType;
     resolveExpressionAddress: typeof import("../memory/address-resolution").resolveExpressionAddress;
     resolveLvalue: typeof import("../memory/address-resolution").resolveLvalue;
     scalarTypeInfo: typeof import("../expressions/conversions").scalarTypeInfo;

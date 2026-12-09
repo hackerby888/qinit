@@ -6,6 +6,7 @@ import { SCALAR_SIZE, MATH_INTRINSIC_NAMES } from "../abi/tables";
 import { describeShape } from "../calls/call-shape";
 import { chooseMethod } from "../calls/overload-ranking";
 import { platformPrimitive } from "../calls/platform-primitives";
+import { subscriptCall } from "../memory/address-resolution";
 import { EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { FunctionEmissionContext } from "../types";
 import type { TypeSpec, Expression, FunctionDecl, FunctionTemplateDecl, VariableDecl } from "../../../ast";
@@ -196,6 +197,8 @@ export interface ScalarLeaves {
     programAnalysis: ProgramAnalysis;
     leafInfo(expression: Expression): ScalarInfo | null;
     callInfo(expression: Expression): ScalarInfo | null;
+    /** what an operator a class declares hands back for this expression; asked only when an operand is no number. */
+    operatorInfo?(expression: Expression): ScalarInfo | null;
     untypedOperand(expression: Expression): ScalarInfo | null;
 }
 const ARITHMETIC_OPERATORS: readonly BinaryOp[] = [
@@ -256,8 +259,13 @@ export function scalarInfoOf(expression: Expression, leaves: ScalarLeaves): Scal
         case AstKind.SIZEOF_EXPR:
             return { width: 8, unsigned: true };
         case AstKind.BINARY_OP: {
-            if (ARITHMETIC_OPERATORS.includes(expression.operator)) return usualConversionOf(expression.left, expression.right, leaves);
-            if (expression.operator === BinaryOp.SHIFT_LEFT || expression.operator === BinaryOp.SHIFT_RIGHT) return promoteInfoOf(expression.left, leaves);
+            const left = scalarInfoOf(expression.left, leaves);
+            const right = scalarInfoOf(expression.right, leaves);
+            // an operand that is no number makes the operator a function its class declares, and the type is that function's.
+            const declared = left && right ? null : leaves.operatorInfo?.(expression);
+            if (declared) return declared;
+            if (ARITHMETIC_OPERATORS.includes(expression.operator)) return commonInfo(promoted(left, expression.left, leaves), promoted(right, expression.right, leaves));
+            if (expression.operator === BinaryOp.SHIFT_LEFT || expression.operator === BinaryOp.SHIFT_RIGHT) return promoted(left, expression.left, leaves);
             // Comparisons and logical ops yield bool, which promotes to int.
             if (BOOLEAN_OPERATORS.includes(expression.operator)) return { width: 4, unsigned: false };
             return null;
@@ -266,8 +274,11 @@ export function scalarInfoOf(expression: Expression, leaves: ScalarLeaves): Scal
         case AstKind.TERNARY:
             return usualConversionOf(expression.then, expression.else_, leaves);
         case AstKind.UNARY_OP: {
+            const operand = scalarInfoOf(expression.argument, leaves);
+            const declared = operand ? null : leaves.operatorInfo?.(expression);
+            if (declared) return declared;
             if (expression.operator === UnaryOp.MINUS || expression.operator === UnaryOp.BITWISE_NOT || expression.operator === UnaryOp.PLUS)
-                return promoteInfoOf(expression.argument, leaves);
+                return promoted(operand, expression.argument, leaves);
             if (expression.operator === UnaryOp.LOGICAL_NOT) return { width: 4, unsigned: false };
             // `*p` is an lvalue like any other name: its declared type is the pointee's.
             if (expression.operator === UnaryOp.DEREFERENCE) return leaves.leafInfo(expression);
@@ -276,7 +287,7 @@ export function scalarInfoOf(expression: Expression, leaves: ScalarLeaves): Scal
         // ++x / x++ yield the operand's own type (no promotion).
         case AstKind.PREFIX_OP:
         case AstKind.POSTFIX_OP:
-            return scalarInfoOf(expression.argument, leaves);
+            return scalarInfoOf(expression.argument, leaves) ?? leaves.operatorInfo?.(expression) ?? null;
         // an assignment used as a value is its left operand, as in `while ((i = next(i)) >= 0)`.
         case AstKind.ASSIGN:
             return scalarInfoOf(expression.left, leaves);
@@ -306,14 +317,19 @@ export function scalarInfoOf(expression: Expression, leaves: ScalarLeaves): Scal
     }
 }
 function promoteInfoOf(expression: Expression, leaves: ScalarLeaves): ScalarInfo | null {
-    const info = scalarInfoOf(expression, leaves) ?? leaves.untypedOperand(expression);
+    return promoted(scalarInfoOf(expression, leaves), expression, leaves);
+}
+// the operand's own type, when it is already in hand, after the integer promotions.
+function promoted(own: ScalarInfo | null, expression: Expression, leaves: ScalarLeaves): ScalarInfo | null {
+    const info = own ?? leaves.untypedOperand(expression);
     if (!info) return null;
     if (info.width < 4) return { width: 4, unsigned: false };
     return info.own ? { width: info.width, unsigned: info.unsigned } : info;
 }
 function usualConversionOf(left: Expression, right: Expression, leaves: ScalarLeaves): ScalarInfo | null {
-    const leftInfo = promoteInfoOf(left, leaves);
-    const rightInfo = promoteInfoOf(right, leaves);
+    return commonInfo(promoteInfoOf(left, leaves), promoteInfoOf(right, leaves));
+}
+function commonInfo(leftInfo: ScalarInfo | null, rightInfo: ScalarInfo | null): ScalarInfo | null {
     if (!leftInfo || !rightInfo) return null;
     const width = Math.max(leftInfo.width, rightInfo.width);
     if (leftInfo.unsigned === rightInfo.unsigned) return { width, unsigned: leftInfo.unsigned };
@@ -380,6 +396,10 @@ export function contextLeaves(context: FunctionEmissionContext): ScalarLeaves {
             programAnalysis: context.programAnalysis,
             leafInfo: (expression) => contextLeafInfo(context, expression),
             callInfo: (expression) => contextCallInfo(context, expression),
+            operatorInfo: (expression) => {
+                const type = context.lowering.operatorResultType(context, expression);
+                return type ? scalarStorageInfo(context.programAnalysis, type) : null;
+            },
             untypedOperand: (expression) => {
                 // a pointer or an aggregate has a type that is simply not a scalar; an operand with no type at all is refused, never computed at an assumed width.
                 if (!hasDeclaredType(context, expression) && !refusedOnLine(context.programAnalysis, expression.span.line)) {
@@ -456,6 +476,9 @@ function contextLeafType(context: FunctionEmissionContext, expression: Expressio
             : (context.lowering.inspectExpressionAddress(context, expression)?.type ??
               (expression.kind === AstKind.MEMBER_ACCESS
                   ? memberOfValueType(context, expression.object, expression.member)
+                  : expression.kind === AstKind.SUBSCRIPT
+                    ? // an `operator[]` that hands back a value has no address; its type is the one its body declares.
+                      memberCallReturnType(context, subscriptCall(expression))
                   : expression.kind === AstKind.UNARY_OP
                     ? pointeeType(context, expression.argument)
                     : null))

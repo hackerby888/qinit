@@ -1,18 +1,16 @@
 import { AstKind, BinaryOp, CAST_TEMPLATE_NAMES, UnaryOp, UpdateOp, WatNodeType } from "../../../shared/enums";
-import { addrIr, emitScalarLoad, isSignedScalarType, emitScalarStore, localSlotName } from "../memory/memory-operations";
-import { isUint128 } from "../memory/address-resolution";
+import { emitScalarLoad, isSignedScalarType, emitScalarStore, localSlotName } from "../memory/memory-operations";
 import { describeShape } from "../calls/call-shape";
-import { emitOverloadedOperatorStatement } from "./operator-overload";
+import { classOperandName, emitOverloadedOperatorStatement, operatorUse } from "./operator-overload";
 import { subExpressions } from "../module/entry-context-validation";
 import { FunctionEmissionContext, ResolvedAddress } from "../types";
-import type { TypeSpec, Expression, Statement } from "../../../ast";
+import type { Expression, Statement } from "../../../ast";
 import type { CallExpression } from "../calls/call-expression";
 import * as watIr from "../wat-ir";
 
 type TemplateCallExpression = Expression & { kind: AstKind.TEMPLATE_CALL };
 
 const EFFECT_KINDS = new Set<AstKind>([AstKind.ASSIGN, AstKind.CALL, AstKind.TEMPLATE_CALL, AstKind.PREFIX_OP, AstKind.POSTFIX_OP]);
-const LVALUE_KINDS: ReadonlySet<AstKind> = new Set([AstKind.IDENTIFIER, AstKind.MEMBER_ACCESS, AstKind.SUBSCRIPT]);
 
 // sizeof never evaluates its operand, so nothing under it runs.
 function evaluatedOperands(expression: Expression): Expression[] {
@@ -84,10 +82,8 @@ export function emitDiscardedExpression(context: FunctionEmissionContext, expres
     }
     // `&&` and `||` are left to the branch below: asking their right side for a class could lower it where it must not run.
     const shortCircuits = expression.kind === AstKind.BINARY_OP && (expression.operator === BinaryOp.LOGICAL_AND || expression.operator === BinaryOp.LOGICAL_OR);
-    // only a settled lvalue is asked for its class: asking a call would lower it before an operator is known to want it.
-    const unaryOperand = expression.kind === AstKind.UNARY_OP && expression.operator !== UnaryOp.ADDRESS_OF && LVALUE_KINDS.has(expression.argument.kind);
-    if (expression.kind === AstKind.BINARY_OP && !shortCircuits && emitOverloadedOperatorStatement(context, `operator${expression.operator}`, expression.left, expression.right)) return "";
-    if (expression.kind === AstKind.UNARY_OP && unaryOperand && emitOverloadedOperatorStatement(context, `operator${expression.operator}`, expression.argument)) return "";
+    if (expression.kind === AstKind.BINARY_OP && !shortCircuits && emitOverloadedOperatorStatement(context, `operator${expression.operator}`, [expression.left, expression.right])) return "";
+    if (expression.kind === AstKind.UNARY_OP && operatorUse(expression) && emitOverloadedOperatorStatement(context, `operator${expression.operator}`, [expression.argument])) return "";
     // a statement that changes nothing emits nothing, as in C++.
     if (!hasEffect(expression)) return "";
 
@@ -120,6 +116,14 @@ export function isScalarLocal(context: FunctionEmissionContext, name: string): b
 export function emitIncrementOrDecrement(context: FunctionEmissionContext, expression: Expression): string {
     const argument = expression.kind === AstKind.POSTFIX_OP || expression.kind === AstKind.PREFIX_OP ? expression.argument : expression;
     const operator = (expression as any).operator === UpdateOp.INCREMENT ? "i64.add" : "i64.sub";
+    const use = operatorUse(expression);
+    // a class steps through the operator it declares, and has no other way to step.
+    if (use && emitOverloadedOperatorStatement(context, use.name, use.operands)) return "";
+    const stepped = use ? classOperandName(context, argument) : null;
+    if (stepped) {
+        context.programAnalysis.error(`no viable ${use!.name} for '${stepped}'`, argument.span);
+        return "";
+    }
     // Narrow incremented scalar locals so overflow matches C++.
     if (argument.kind === AstKind.IDENTIFIER && isScalarLocal(context, argument.name)) {
         const next = watIr.operation(operator, watIr.localGet(localSlotName(context, argument.name), WatNodeType.I64), watIr.i64Constant(1));
@@ -134,41 +138,6 @@ function stepThroughAddress(context: FunctionEmissionContext, expression: Expres
         return "";
     }
     if (addr) {
-        // uint128 increment/decrement uses the source-compiled arithmetic operator.
-        if (isUint128(context.programAnalysis, addr.type ?? null)) {
-            if ((expression as any).operator === UpdateOp.INCREMENT) {
-                const type = {
-                    kind: AstKind.TEMPLATE_INSTANCE,
-                    name: "uint128_t",
-                    callArguments: [],
-                } as TypeSpec & {
-                    kind: AstKind.TEMPLATE_INSTANCE;
-                };
-                const compiled = context.lowering.callCompiled(context, type, "operator++", addr.addr, []);
-                if (!compiled || compiled.cm.retKind !== WatNodeType.I32) {
-                    throw new Error("authoritative uint128_t::operator++ could not be lowered");
-                }
-                return watIr.serializeWatNode(
-                    watIr.operation(
-                        "drop",
-                        watIr.functionCallWithSignature({ params: [WatNodeType.I32], res: WatNodeType.I32 }, compiled.cm.label, addrIr(addr.addr)),
-                    ),
-                );
-            }
-            const one: Expression = {
-                kind: AstKind.INT_LITERAL,
-                value: "1",
-                span: (expression as any).span,
-            };
-            const res = context.lowering.lowerUint128Expression(context, {
-                kind: AstKind.BINARY_OP,
-                operator: operator === "i64.add" ? BinaryOp.ADD : BinaryOp.SUBTRACT,
-                left: argument,
-                right: one,
-                span: (expression as any).span,
-            });
-            return watIr.serializeWatNode(watIr.functionCall("$copyMem", addrIr(addr.addr), res, watIr.i32Constant(16)));
-        }
         const load = emitScalarLoad(addr.addr, addr.size, isSignedScalarType(addr.type, context.programAnalysis));
         const stored = `(${operator} ${load} (i64.const 1))`;
         return emitScalarStore(addr.addr, addr.size, stored);
