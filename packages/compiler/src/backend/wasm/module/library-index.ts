@@ -31,6 +31,7 @@ export interface LibrarySymbolIndex {
     enumNames: Set<string>;
     templateMethods: Map<string, Map<string, FunctionTemplateDecl>>;
     methodBodies: Map<string, Map<string, FunctionTemplateDecl[]>>;
+    methodBodiesForInstance: Map<string, Map<string, FunctionTemplateDecl[]>>;
     namespaceUsings: Map<string, string[]>;
     namespaceContexts: Map<object, NamespaceLookupContext>;
     importedFunctions: Map<string, FunctionDecl>;
@@ -70,6 +71,7 @@ export function registerLibraryMetadata(programAnalysis: ProgramAnalysis, librar
     for (const [className, methodsByName] of libraryTypes.templateMethods) programAnalysis.templateMethods.set(className, new Map(methodsByName));
     // copied down to the lists: a contract adds its own bodies to a class the cached library shares with every other build.
     for (const [className, bodies] of libraryTypes.methodBodies) programAnalysis.methodBodies.set(className, new Map([...bodies].map(([name, kept]) => [name, [...kept]])));
+    for (const [className, bodies] of libraryTypes.methodBodiesForInstance) programAnalysis.methodBodiesForInstance.set(className, new Map([...bodies].map(([name, kept]) => [name, [...kept]])));
     for (const [scope, namespaces] of libraryTypes.namespaceUsings) programAnalysis.namespaceUsings.set(scope, [...namespaces]);
     for (const [declaration, namespaceContext] of libraryTypes.namespaceContexts) programAnalysis.namespaceContexts.set(declaration, namespaceContext);
     const lhostAbi: Record<
@@ -190,6 +192,7 @@ export function indexLibraryDeclarations(declarations: Declaration[], inheritedN
         enumNames: programAnalysis.enumNames,
         templateMethods: programAnalysis.templateMethods,
         methodBodies: programAnalysis.methodBodies,
+        methodBodiesForInstance: programAnalysis.methodBodiesForInstance,
         namespaceUsings: programAnalysis.namespaceUsings,
         namespaceContexts: programAnalysis.namespaceContexts,
         importedFunctions,

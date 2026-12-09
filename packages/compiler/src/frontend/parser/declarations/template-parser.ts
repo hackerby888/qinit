@@ -90,7 +90,8 @@ export class TemplateParser {
             break;
         }
         const retType = this.parser.types.parseTypeSpec();
-        const nameTok = this.parser.types.parseMaybeQualifiedName();
+        const ownerTemplateArguments: TypeSpec[] = [];
+        const nameTok = this.parser.types.parseMaybeQualifiedName(ownerTemplateArguments);
         if (!nameTok) {
             return {
                 kind: AstKind.FUNCTION_TEMPLATE,
@@ -117,6 +118,7 @@ export class TemplateParser {
             name: nameTok,
             params,
             functionParameters,
+            ...(ownerTemplateArguments.length ? { ownerTemplateArguments } : {}),
             returnType: retType,
             body,
             isConstexpr,

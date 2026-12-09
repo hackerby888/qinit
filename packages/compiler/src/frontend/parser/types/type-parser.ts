@@ -96,53 +96,7 @@ export class TypeParser {
         }
         // Check for template arguments: Name<...>
         if (this.parser.state.peek().kind === TokenKind.L_ANGLE) {
-            this.parser.state.next();
-            // Inside an argument list `>` and `>>` close it rather than compare or shift, so a value argument stops at the list's own end, closing twice.
-            this.parser.state.templateAngleDepth++;
-            const callArguments: TypeSpec[] = [];
-            while (!this.parser.state.eof() && this.parser.state.peek().kind !== TokenKind.R_ANGLE) {
-                const kind = this.parser.state.peek().kind;
-                // Parse value template arguments at shift precedence to preserve the closing `>`.
-                if (
-                    kind === TokenKind.INT_LITERAL ||
-                    kind === TokenKind.L_PAREN ||
-                    kind === TokenKind.KW_SIZEOF ||
-                    kind === TokenKind.CHAR_LITERAL ||
-                    kind === TokenKind.MINUS ||
-                    kind === TokenKind.TILDE ||
-                    kind === TokenKind.KW_TRUE ||
-                    kind === TokenKind.KW_FALSE ||
-                    this.parser.types.templateArgIsExpr()
-                ) {
-                    callArguments.push({
-                        kind: AstKind.EXPR_VALUE,
-                        expression: this.parser.expressions.parseShift(),
-                        span: this.parser.state.peek().span,
-                    });
-                } else if (
-                    kind === TokenKind.D_COLON ||
-                    kind === TokenKind.IDENTIFIER ||
-                    isTypeKeyword(kind) ||
-                    kind === TokenKind.KW_CONST ||
-                    kind === TokenKind.KW_STRUCT ||
-                    kind === TokenKind.KW_UNSIGNED ||
-                    kind === TokenKind.KW_SIGNED
-                ) {
-                    callArguments.push(this.parser.types.parseTypeSpec());
-                } else {
-                    const name = this.parser.types.parseMaybeQualifiedName() || this.parser.state.next().text;
-                    callArguments.push({
-                        kind: AstKind.NAME,
-                        name,
-                        span: this.parser.state.peek().span,
-                    });
-                }
-                if (!this.parser.state.tryConsume(TokenKind.COMMA)) {
-                    break;
-                }
-            }
-            this.parser.state.templateAngleDepth--;
-            this.parser.state.consumeTemplateAngleClose();
+            const callArguments = this.parser.types.parseTemplateArguments();
             const inst: TypeSpec = {
                 kind: AstKind.TEMPLATE_INSTANCE,
                 name,
@@ -158,6 +112,58 @@ export class TypeParser {
             return inst;
         }
         return { kind: AstKind.NAME, name, span: tok.span };
+    }
+
+    /** The arguments of `Name<...>`, from its `<` through its `>`. */
+    parseTemplateArguments(): TypeSpec[] {
+        this.parser.state.next();
+        // Inside an argument list `>` and `>>` close it rather than compare or shift, so a value argument stops at the list's own end, closing twice.
+        this.parser.state.templateAngleDepth++;
+        const callArguments: TypeSpec[] = [];
+        while (!this.parser.state.eof() && this.parser.state.peek().kind !== TokenKind.R_ANGLE) {
+            const kind = this.parser.state.peek().kind;
+            // Parse value template arguments at shift precedence to preserve the closing `>`.
+            if (
+                kind === TokenKind.INT_LITERAL ||
+                kind === TokenKind.L_PAREN ||
+                kind === TokenKind.KW_SIZEOF ||
+                kind === TokenKind.CHAR_LITERAL ||
+                kind === TokenKind.MINUS ||
+                kind === TokenKind.TILDE ||
+                kind === TokenKind.KW_TRUE ||
+                kind === TokenKind.KW_FALSE ||
+                this.parser.types.templateArgIsExpr()
+            ) {
+                callArguments.push({
+                    kind: AstKind.EXPR_VALUE,
+                    expression: this.parser.expressions.parseShift(),
+                    span: this.parser.state.peek().span,
+                });
+            } else if (
+                kind === TokenKind.D_COLON ||
+                kind === TokenKind.IDENTIFIER ||
+                isTypeKeyword(kind) ||
+                kind === TokenKind.KW_CONST ||
+                kind === TokenKind.KW_STRUCT ||
+                kind === TokenKind.KW_UNSIGNED ||
+                kind === TokenKind.KW_SIGNED
+            ) {
+                callArguments.push(this.parser.types.parseTypeSpec());
+            } else {
+                const name = this.parser.types.parseMaybeQualifiedName() || this.parser.state.next().text;
+                callArguments.push({
+                    kind: AstKind.NAME,
+                    name,
+                    span: this.parser.state.peek().span,
+                });
+            }
+            if (!this.parser.state.tryConsume(TokenKind.COMMA)) {
+                break;
+            }
+        }
+        this.parser.state.templateAngleDepth--;
+        this.parser.state.consumeTemplateAngleClose();
+        return callArguments;
     }
 
     templateArgIsExpr(): boolean {
@@ -196,7 +202,8 @@ export class TypeParser {
         return this.parser.types.parseTypeSpec();
     }
 
-    parseQualifiedName(stopAtAngle = false): string {
+    // `qualifierArguments` receives the arguments written on the last qualifier: `<uint8>` of `Holder<uint8>::pick`.
+    parseQualifiedName(stopAtAngle = false, qualifierArguments?: TypeSpec[]): string {
         const parts: string[] = [];
         // A leading `::` names the global scope explicitly, and global declarations are keyed unqualified,
         // so consuming it yields the key the resolver already uses: `::threshold` -> `threshold`.
@@ -235,6 +242,12 @@ export class TypeParser {
                     const save = this.parser.state.position;
                     if (this.parser.types.skipAngleArgs() && this.parser.state.peek().kind === TokenKind.D_COLON) {
                         // committed — fall through to the d_colon handler below
+                        if (qualifierArguments) {
+                            const after = this.parser.state.position;
+                            this.parser.state.position = save;
+                            qualifierArguments.splice(0, qualifierArguments.length, ...this.parser.types.parseTemplateArguments());
+                            this.parser.state.position = after;
+                        }
                     } else {
                         this.parser.state.position = save;
                     }
@@ -257,8 +270,8 @@ export class TypeParser {
         return parts.join("");
     }
 
-    parseMaybeQualifiedName(): string {
-        return this.parser.types.parseQualifiedName();
+    parseMaybeQualifiedName(qualifierArguments?: TypeSpec[]): string {
+        return this.parser.types.parseQualifiedName(false, qualifierArguments);
     }
 
     skipAngleArgs(): boolean {

@@ -55,6 +55,7 @@ export interface FunctionTemplateDecl {
     name: string;
     params: TemplateParam[];
     functionParameters?: ParamDecl[]; // the function's own parameters (key, value, ...)
+    ownerTemplateArguments?: TypeSpec[]; // written on the class a body outside it names: `<uint8>` of `Holder<uint8>::pick`
     returnType: TypeSpec;
     body?: Statement;
     isConstexpr: boolean;

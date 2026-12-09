@@ -322,8 +322,12 @@ export function registerTopLevelDeclarations(
                               span: fn.span,
                           };
                 programAnalysis.namespaceContexts.set(methodDefinition, lookupContext);
-                // a body written for one instance of a class template (`HashFunction<m256i>::hash`) is found by that instance's key, not offered to every instance.
-                if (methodDefinition.params.length > 0 || !programAnalysis.templates.has(cls)) keepMethodBody(programAnalysis.methodBodies, cls, method, methodDefinition);
+                // a body written for one instance of a class template (`HashFunction<m256i>::hash`) stands in for the general body there: it is no overload of it.
+                if (methodDefinition.params.length === 0 && methodDefinition.ownerTemplateArguments?.length) {
+                    keepMethodBody(programAnalysis.methodBodiesForInstance, cls, method, methodDefinition);
+                    continue;
+                }
+                keepMethodBody(programAnalysis.methodBodies, cls, method, methodDefinition);
                 // beside the bodies its struct holds inline, or a call would be settled among those alone.
                 const declaredIn = programAnalysis.globalStructs.get(owner) ?? programAnalysis.globalStructs.get(cls);
                 if (declaredIn) keepMethodBody(programAnalysis.methodBodiesByDeclaration, declaredIn, method, methodDefinition);
@@ -331,11 +335,6 @@ export function registerTopLevelDeclarations(
                 // first definition wins (skip explicit specializations like HashFunction<m256i>)
                 const minto = programAnalysis.templateMethods.get(cls)!;
                 const makey = `${method}/${(fn.functionParameters ?? (fn as any).params ?? []).length}`;
-                // Key explicit specializations by their concrete first parameter.
-                if (methodDefinition.params.length === 0 && methodDefinition.functionParameters?.length) {
-                    const concrete = programAnalysis.derefType(methodDefinition.functionParameters[0].type);
-                    minto.set(`${makey}@${programAnalysis.typeKey(concrete)}`, methodDefinition);
-                }
                 // a second definition of one name and arity is an overload, kept beside the first so a call can be matched to it by its argument types.
                 if (minto.has(makey) && minto.get(makey) !== methodDefinition && methodDefinition.params.length > 0) {
                     minto.set(`${makey}+${[...minto.keys()].filter((key) => key.startsWith(`${makey}+`)).length + 1}`, methodDefinition);

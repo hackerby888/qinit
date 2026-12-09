@@ -89,11 +89,12 @@ export function getQpiContext(headers: string): QpiContext {
         }
         for (const [cls, bodies] of implLibrary.methodBodies) {
             for (const [name, kept] of bodies) {
-                for (const definition of kept) {
-                    // a body written for one instance of a class template answers to that instance's key only, as it does in the header.
-                    if (definition.params.length === 0 && coreLibrary.templates.has(cls)) continue;
-                    keepMethodBody(coreLibrary.methodBodies, cls, name, mergedByBody.get(definition.body) ?? definition);
-                }
+                for (const definition of kept) keepMethodBody(coreLibrary.methodBodies, cls, name, mergedByBody.get(definition.body) ?? definition);
+            }
+        }
+        for (const [cls, bodies] of implLibrary.methodBodiesForInstance) {
+            for (const [name, kept] of bodies) {
+                for (const definition of kept) keepMethodBody(coreLibrary.methodBodiesForInstance, cls, name, definition);
             }
         }
         for (const [name, definition] of implLibrary.libFns) if (!coreLibrary.libFns.has(name)) coreLibrary.libFns.set(name, definition);

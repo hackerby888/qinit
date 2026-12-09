@@ -40,6 +40,82 @@ export function resolveSourceMethodDefinition(
     methodArgumentCount?: number,
     choose?: MethodChooser,
 ): ResolvedSourceMethod | null {
+    const general = resolveGeneralMethod(programAnalysis, ownerTypeName, ownerTemplateArguments, methodName, methodArgumentCount, choose);
+
+    return general && bodyForInstance(programAnalysis, ownerTypeName, ownerTemplateArguments, methodName, general);
+}
+
+/** The body written for one instance of a class template (`template <> ... Holder<uint8>::pick`), in place of the general body whose parameters it repeats. */
+function bodyForInstance(programAnalysis: ProgramAnalysis, ownerTypeName: string, ownerTemplateArguments: TypeSpec[], methodName: string, general: ResolvedSourceMethod): ResolvedSourceMethod {
+    const spelled = (type: TypeSpec, bindings: TemplateBindings) => programAnalysis.typeKey(programAnalysis.resolveType(programAnalysis.derefType(type), bindings));
+    const instance = instanceDeclaring(programAnalysis, ownerTypeName, ownerTemplateArguments.map((argument) => programAnalysis.resolveType(argument, general.ownerBindings)), methodName);
+
+    if (!instance) return general;
+
+    // two spellings name one instance when every template parameter is bound alike, the defaulted ones included.
+    const bound = programAnalysis.bindContainer(instance.name, instance.templateArguments);
+    const sameInstance = (named: TypeSpec[]) => {
+        const written = programAnalysis.bindContainer(instance.name, named);
+
+        return (programAnalysis.templateByName(instance.name)?.params ?? []).every((parameter) => {
+            if (parameter.kind !== AstKind.TYPE) return written.values.has(parameter.name) && written.values.get(parameter.name) === bound.values.get(parameter.name);
+
+            const one = written.types.get(parameter.name);
+            const other = bound.types.get(parameter.name);
+
+            return !!one && !!other && spelled(one, EMPTY_TEMPLATE_BINDINGS) === spelled(other, EMPTY_TEMPLATE_BINDINGS);
+        });
+    };
+    const parameters = general.definition.functionParameters ?? [];
+    const own = instance.written.find((body) => {
+        const given = body.functionParameters ?? [];
+
+        return sameInstance(body.ownerTemplateArguments ?? []) && given.length === parameters.length && given.every((parameter, index) => spelled(parameter.type, EMPTY_TEMPLATE_BINDINGS) === spelled(parameters[index].type, general.ownerBindings));
+    });
+
+    if (!own) return general;
+
+    // the default arguments are written in the class only.
+    const definition: FunctionTemplateDecl = { ...own, functionParameters: (own.functionParameters ?? []).map((parameter, index) => ({ ...parameter, defaultValue: parameter.defaultValue ?? parameters[index].defaultValue })) };
+
+    programAnalysis.namespaceContexts.set(definition, programAnalysis.namespaceContextOf(own));
+
+    return { ...general, definition, requiresMethodTemplateInference: false };
+}
+
+/** The class template instance a method name is taken from, the type itself or the nearest base, when bodies were written for instances of that template. */
+function instanceDeclaring(programAnalysis: ProgramAnalysis, typeName: string, templateArguments: TypeSpec[], methodName: string): { name: string; templateArguments: TypeSpec[]; written: FunctionTemplateDecl[] } | null {
+    const bare = methodOwnerNames(programAnalysis, typeName)[0];
+    const written = templateArguments.length ? programAnalysis.methodBodiesForInstance.get(bare)?.get(methodName) : undefined;
+
+    if (written) return { name: typeName, templateArguments, written };
+
+    const declaration = templateArguments.length ? programAnalysis.instantiateTemplate(typeName, templateArguments, EMPTY_TEMPLATE_BINDINGS)?.templateDeclaration : programAnalysis.structByName(typeName, EMPTY_TEMPLATE_BINDINGS);
+    const declares = declaration?.members.some((member) => (member.kind === AstKind.FUNCTION || member.kind === AstKind.FUNCTION_TEMPLATE) && member.name === methodName);
+
+    // a class that has the name hides its bases.
+    if (!declaration || declares) return null;
+
+    const bindings = programAnalysis.bindContainer(typeName, templateArguments);
+
+    for (const base of declaration.bases ?? []) {
+        const resolved = programAnalysis.resolveType(base, bindings);
+        const found = resolved.kind === AstKind.TEMPLATE_INSTANCE ? instanceDeclaring(programAnalysis, resolved.name, resolved.callArguments, methodName) : resolved.kind === AstKind.NAME ? instanceDeclaring(programAnalysis, resolved.name, [], methodName) : null;
+
+        if (found) return found;
+    }
+
+    return null;
+}
+
+function resolveGeneralMethod(
+    programAnalysis: ProgramAnalysis,
+    ownerTypeName: string,
+    ownerTemplateArguments: TypeSpec[],
+    methodName: string,
+    methodArgumentCount?: number,
+    choose?: MethodChooser,
+): ResolvedSourceMethod | null {
     const ownerBindings = programAnalysis.bindContainer(ownerTypeName, ownerTemplateArguments);
     const templateInstance = programAnalysis.instantiateTemplate(ownerTypeName, ownerTemplateArguments, EMPTY_TEMPLATE_BINDINGS);
     const inlineMethodCandidates = (templateInstance?.templateDeclaration.members ?? []).filter(
@@ -138,11 +214,9 @@ export function resolveSourceMethodDefinition(
         if (selectedInlineMethod) return { ...inlineMethod(selectedInlineMethod), overloaded };
     }
 
-    const specializationKey = programAnalysis.buildMethodSpecializationKey(methodName, methodArgumentCount, ownerTemplateArguments, ownerBindings);
     let definition: FunctionTemplateDecl | undefined;
 
     const select = (methods: Map<string, FunctionTemplateDecl> | undefined) =>
-        (specializationKey ? methods?.get(specializationKey) : undefined) ??
         (methodArgumentCount !== undefined ? methods?.get(`${methodName}/${methodArgumentCount}`) : undefined) ??
         methods?.get(methodName);
 
@@ -193,16 +267,4 @@ function methodBodiesOf(
     }
 
     return [];
-}
-
-export function buildMethodSpecializationKey(
-    programAnalysis: ProgramAnalysis,
-    methodName: string,
-    methodArgumentCount: number | undefined,
-    ownerTemplateArguments: TypeSpec[],
-    ownerBindings: TemplateBindings,
-): string | undefined {
-    if (methodArgumentCount === undefined || !ownerTemplateArguments[0]) return undefined;
-    const firstTemplateArgument = programAnalysis.typeKey(programAnalysis.resolveType(ownerTemplateArguments[0], ownerBindings));
-    return `${methodName}/${methodArgumentCount}@${firstTemplateArgument}`;
 }
