@@ -21,7 +21,7 @@ import { emitCallValueIr } from "../calls/value-call";
 import { emitInterContract } from "../calls/inter-contract";
 import { emitThisCall } from "../calls/this-call";
 import { compileLibraryFunctionInstance, selectLibraryFunctionOverload } from "../calls/library-function-compiler";
-import { emitDiscardedExpression, emitIncrementOrDecrement, isScalarLocal } from "../expressions/discarded-expression";
+import { emitDiscardedExpression, emitIncrementOrDecrement } from "../expressions/discarded-expression";
 import { lowerBinaryExpression } from "../expressions/binary-expression";
 import { emitAssignment, narrowLocalValue, newValueTmp } from "../expressions/assignment";
 import { emitCallStatement } from "../calls/statement-call";
@@ -75,7 +75,6 @@ export const FUNCTION_LOWERING_SERVICES: FunctionLoweringServices = {
     inlineMethodInfo,
     inspectExpressionAddress,
     isAggregate,
-    isScalarLocal,
     isU128Expr,
     classOperandType,
     operatorResultType,

@@ -45,7 +45,6 @@ export interface FunctionLoweringServices {
     inlineMethodInfo: typeof import("./inline-struct-methods").inlineMethodInfo;
     inspectExpressionAddress: typeof import("../memory/address-resolution").inspectExpressionAddress;
     isAggregate: typeof import("../memory/memory-operations").isAggregate;
-    isScalarLocal: typeof import("../expressions/discarded-expression").isScalarLocal;
     isU128Expr: typeof import("../expressions/uint128").isU128Expr;
     classOperandType: typeof import("../expressions/operator-overload").classOperandType;
     lookupHelper: typeof import("../calls/library-call").lookupHelper;

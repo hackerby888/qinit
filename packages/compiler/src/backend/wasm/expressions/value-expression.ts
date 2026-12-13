@@ -85,6 +85,12 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
             if (context.refLocals?.get(expression.name)?.kind === AstKind.POINTER) {
                 return watIr.operation("i64.extend_i32_u", watIr.localGet(expression.name, WatNodeType.I32));
             }
+            // a reference local to a number holds its address: the value is read through it, at the number's own width.
+            const referent = context.refLocals?.get(expression.name);
+            if (referent && !context.programAnalysis.isAggregateType(referent)) {
+                const held = context.lowering.resolveExpressionAddress(context, expression)!;
+                return lowerScalarLoad(held.addr, held.size, isSignedScalarType(held.type, context.programAnalysis));
+            }
             const type = context.params?.get(expression.name);
             if (type && !type.isAddr) return watIr.localGet(type.local ?? expression.name, type.wasmType);
             // Read pointer parameters as addresses and scalar parameters as values.
@@ -117,8 +123,7 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
                 }
             }
             // An aggregate local holds an address, not a scalar, and must not reach the named-constant lookup — qpi.h's `Ch` made a local `u` compile to 117.
-            const aggregateLocal = context.refLocals?.get(expression.name);
-            if (aggregateLocal && context.programAnalysis.isAggregateType(aggregateLocal)) {
+            if (referent) {
                 reportUnsupported(context.programAnalysis, UnsupportedFeature.CLASS_TO_SCALAR_CONVERSION, expression.span, expression.name);
                 return watIr.i64Constant(0);
             }

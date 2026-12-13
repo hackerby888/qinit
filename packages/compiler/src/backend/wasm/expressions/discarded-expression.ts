@@ -1,5 +1,6 @@
 import { AstKind, BinaryOp, CAST_TEMPLATE_NAMES, UnaryOp, UpdateOp, WatNodeType } from "../../../shared/enums";
 import { emitScalarLoad, isSignedScalarType, emitScalarStore, localSlotName } from "../memory/memory-operations";
+import { isScalarValueSlot } from "../memory/reference-arguments";
 import { describeShape } from "../calls/call-shape";
 import { classOperandName, emitOverloadedOperatorStatement, operatorUse } from "./operator-overload";
 import { subExpressions } from "../module/entry-context-validation";
@@ -107,12 +108,6 @@ export function emitDiscardedExpression(context: FunctionEmissionContext, expres
     }
     return "";
 }
-// Recognize locals and by-value scalar parameters held in Wasm slots.
-export function isScalarLocal(context: FunctionEmissionContext, name: string): boolean {
-    if (context.localVars.has(name)) return true;
-    const type = context.params?.get(name);
-    return !!type && !type.isAddr;
-}
 export function emitIncrementOrDecrement(context: FunctionEmissionContext, expression: Expression): string {
     const argument = expression.kind === AstKind.POSTFIX_OP || expression.kind === AstKind.PREFIX_OP ? expression.argument : expression;
     const operator = (expression as any).operator === UpdateOp.INCREMENT ? "i64.add" : "i64.sub";
@@ -125,7 +120,7 @@ export function emitIncrementOrDecrement(context: FunctionEmissionContext, expre
         return "";
     }
     // Narrow incremented scalar locals so overflow matches C++.
-    if (argument.kind === AstKind.IDENTIFIER && isScalarLocal(context, argument.name)) {
+    if (argument.kind === AstKind.IDENTIFIER && isScalarValueSlot(context, argument.name)) {
         const next = watIr.operation(operator, watIr.localGet(localSlotName(context, argument.name), WatNodeType.I64), watIr.i64Constant(1));
         return context.lowering.setLocal(context, argument.name, context.lowering.narrowLocalValue(context, argument.name, next));
     }
@@ -135,6 +130,11 @@ export function emitIncrementOrDecrement(context: FunctionEmissionContext, expre
 function stepThroughAddress(context: FunctionEmissionContext, expression: Expression, argument: Expression, operator: string, addr: ResolvedAddress | null): string {
     if (addr?.readOnly) {
         context.programAnalysis.error(`cannot modify read-only '${describeShape(argument)}': ${addr.readOnly}`, expression.span);
+        return "";
+    }
+    // a pointer moves by the size of what it names, and the address held here is that object's, not the pointer's own.
+    if (addr?.type?.kind === AstKind.POINTER) {
+        context.programAnalysis.error(`unsupported step of the pointer '${describeShape(argument)}'`, expression.span);
         return "";
     }
     if (addr) {

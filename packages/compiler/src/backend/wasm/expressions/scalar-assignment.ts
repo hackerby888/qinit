@@ -1,6 +1,7 @@
 import { AssignOp, AstKind } from "../../../shared/enums";
 import * as watIr from "../wat-ir";
 import { addrIr } from "../memory/memory-operations";
+import { isScalarValueSlot } from "../memory/reference-arguments";
 import type { FunctionEmissionContext } from "../types";
 import { compoundToBinary, narrowLocalValue } from "./assignment-helpers";
 import type { AssignmentExpression, AssignmentTarget } from "./assignment-types";
@@ -11,7 +12,7 @@ export function tryEmitScalarAssignment(context: FunctionEmissionContext, expres
         return true;
     }
 
-    if (expression.left.kind !== AstKind.IDENTIFIER || !context.lowering.isScalarLocal(context, expression.left.name)) {
+    if (expression.left.kind !== AstKind.IDENTIFIER || !isScalarValueSlot(context, expression.left.name)) {
         return false;
     }
 
