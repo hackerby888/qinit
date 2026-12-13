@@ -2,6 +2,7 @@ import { AstKind, BinaryOp, WatNodeType } from "../../../shared/enums";
 import { FunctionEmissionContext } from "../types";
 import type { Expression } from "../../../ast";
 import * as watIr from "../wat-ir";
+import { pointeeOf } from "../memory/reference-arguments";
 import { classOperandName, isM256Operand, tryLowerOverloadedOperator } from "./operator-overload";
 import { evalIntegralConst } from "../../../frontend/validation/validation-helpers";
 
@@ -23,6 +24,28 @@ const COMPARISON_OPERATORS: ReadonlySet<string> = new Set([
     BinaryOp.GREATER_THAN_OR_EQUAL,
 ]);
 
+// a pointer moves by whole objects, and two pointers are that many objects apart: an address is counted in bytes.
+function lowerPointerArithmetic(context: FunctionEmissionContext, expression: Expression & { kind: AstKind.BINARY_OP }): watIr.WatNode | null {
+    const left = pointeeOf(context, expression.left);
+    const right = pointeeOf(context, expression.right);
+    const pointee = left ?? right;
+
+    if (!pointee) {
+        return null;
+    }
+
+    const size = watIr.i64Constant(context.programAnalysis.sizeOfType(pointee, context.thisBind));
+    const leftValue = context.lowering.lowerValueExpression(context, expression.left);
+    const rightValue = context.lowering.lowerValueExpression(context, expression.right);
+
+    if (left && right) {
+        return watIr.operation("i64.div_s", watIr.operation("i64.sub", leftValue, rightValue), size);
+    }
+
+    const operator = expression.operator === BinaryOp.ADD ? "i64.add" : "i64.sub";
+    return left ? watIr.operation(operator, leftValue, watIr.operation("i64.mul", rightValue, size)) : watIr.operation(operator, watIr.operation("i64.mul", leftValue, size), rightValue);
+}
+
 export function lowerBinaryExpression(
     context: FunctionEmissionContext,
     expression: Expression & {
@@ -32,6 +55,10 @@ export function lowerBinaryExpression(
     // Whatever the class declared wins, for every operator, the same way C++ resolves it.
     const overloaded = tryLowerOverloadedOperator(context, `operator${expression.operator}`, expression.left, expression.right);
     if (overloaded) return overloaded;
+    if (expression.operator === BinaryOp.ADD || expression.operator === BinaryOp.SUBTRACT) {
+        const moved = lowerPointerArithmetic(context, expression);
+        if (moved) return moved;
+    }
     // m256i's own operator== is written in x86 intrinsics, so byte equality substitutes: the intrinsic body compares all 32 bytes, so they agree.
     if (expression.operator === BinaryOp.EQUAL || expression.operator === BinaryOp.NOT_EQUAL) {
         const substitutes = usesByteEquality(context, expression.left, expression.right);

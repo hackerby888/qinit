@@ -112,6 +112,8 @@ export function argAddr(context: FunctionEmissionContext, expression: Expression
         const emittedAddress = context.lowering.emitAddress(context, expression);
         if (emittedAddress) return emittedAddress;
     }
+    // a pointer given by value (`p++`, NULL, a choice between two) is the address itself, and no slot holds it.
+    if (type?.kind === AstKind.POINTER) return `(i32.wrap_i64 ${context.lowering.emitValue(context, expression)})`;
     const scratchAddress = allocateScratchSlot(context, size);
     if (type && (expression.kind === AstKind.INITIALIZER_LIST || expression.kind === AstKind.CONSTRUCT)) {
         if (!context.lowering.emitConstruct(context, scratchAddress, type, expression.kind === AstKind.INITIALIZER_LIST ? expression.expressions : expression.callArguments)) {

@@ -19,6 +19,35 @@ export function isScalarValueSlot(context: FunctionEmissionContext, name: string
     return !!parameter && !parameter.isAddr && parameter.wasmType === WatNodeType.I64;
 }
 
+/** A pointer local or a pointer parameter. Its wasm local holds the address it points at, so the pointer has no address of its own. */
+export function pointerVariable(context: FunctionEmissionContext, expression: Expression): { name: string; pointee: TypeSpec } | null {
+    if (expression.kind === AstKind.PAREN) return pointerVariable(context, expression.expression);
+    if (expression.kind !== AstKind.IDENTIFIER) return null;
+    const type = context.refLocals?.get(expression.name) ?? context.params?.get(expression.name)?.type;
+
+    return type?.kind === AstKind.POINTER ? { name: expression.name, pointee: type.pointee } : null;
+}
+
+/** What a pointer-valued expression points at, or null when it is no pointer. */
+export function pointeeOf(context: FunctionEmissionContext, expression: Expression): TypeSpec | null {
+    if (expression.kind === AstKind.PAREN) return pointeeOf(context, expression.expression);
+    if (expression.kind === AstKind.UNARY_OP && expression.operator === UnaryOp.ADDRESS_OF) return context.lowering.inspectExpressionAddress(context, expression.argument)?.type ?? null;
+    if (expression.kind === AstKind.PREFIX_OP || expression.kind === AstKind.POSTFIX_OP) return pointerVariable(context, expression.argument)?.pointee ?? null;
+    if (expression.kind === AstKind.TERNARY) return pointeeOf(context, expression.then) ?? pointeeOf(context, expression.else_);
+    const type = context.lowering.inspectExpressionAddress(context, expression)?.type;
+
+    return type?.kind === AstKind.POINTER ? type.pointee : null;
+}
+
+/** The address a pointer-valued expression holds, as a wasm i32. */
+export function pointerValue(context: FunctionEmissionContext, expression: Expression): string {
+    // the address of an object, a pointer variable, a pointer moved by a number, a cast, an array: the address it resolves to.
+    const found = context.lowering.resolveExpressionAddress(context, expression);
+
+    // anything else is a number that is an address: NULL, a choice between two pointers, a pointer stepped as a value.
+    return found?.addr ?? `(i32.wrap_i64 ${context.lowering.emitValue(context, expression)})`;
+}
+
 // a cast to a pointer type, as its operand and the type it points at.
 function pointerCast(expression: Expression): { operand: Expression; pointee: TypeSpec } | null {
     if (expression.kind === AstKind.C_CAST && expression.type.kind === AstKind.POINTER) return { operand: expression.expression, pointee: expression.type.pointee };

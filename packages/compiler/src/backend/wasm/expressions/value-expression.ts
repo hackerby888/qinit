@@ -264,6 +264,8 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
                 const overloaded = tryLowerOverloadedOperator(context, `operator${expression.operator}`, expression.argument);
                 if (overloaded) return overloaded;
             }
+            // a dereference that names nothing is not its operand's value.
+            if (expression.operator === UnaryOp.DEREFERENCE) context.programAnalysis.error(`cannot read what '${describeShape(expression.argument)}' points at`, expression.span);
             const valueNode = lowerValueExpression(context, expression.argument);
             // Re-canonicalize 32-bit unary results after wrapping.
             const info = context.lowering.scalarTypeInfo(context, expression);

@@ -82,7 +82,7 @@ export function emitDeclarationStatement(context: FunctionEmissionContext, state
                 }
                 const node = context.lowering.resolveExpressionAddress(context, variableDeclaration.initializer);
                 // Materialize address-yielding initializers that are not plain lvalues.
-                const addr = node?.addr ?? context.lowering.emitAddress(context, variableDeclaration.initializer);
+                const addr = node?.addr ?? context.lowering.emitAddress(context, variableDeclaration.initializer) ?? (declared.kind === AstKind.POINTER ? `(i32.wrap_i64 ${context.lowering.emitValue(context, variableDeclaration.initializer)})` : null);
                 if (addr) {
                     if (!context.refLocals) context.refLocals = new Map();
                     // Preserve pointer types for indexing; references bind to their referent type.

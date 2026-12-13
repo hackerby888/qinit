@@ -3,7 +3,7 @@ import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { StructLayout, FieldLayout, FunctionEmissionContext, ResolvedAddress, EMPTY_TEMPLATE_BINDINGS, ResolvedLvalue } from "../types";
 import type { TypeSpec, Expression, StructDecl, Span } from "../../../ast";
 import { addressAtOffset } from "./memory-operations";
-import { isScalarValueSlot } from "./reference-arguments";
+import { isScalarValueSlot, pointeeOf } from "./reference-arguments";
 // lvalue addressing
 export function isStateAccessor(
     expression: Expression,
@@ -249,7 +249,7 @@ function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Ex
     if (expression.kind === AstKind.BINARY_OP && (expression.operator === BinaryOp.ADD || expression.operator === BinaryOp.SUBTRACT)) {
         const base = resolveExpressionAddress(context, expression.left);
         const bt = base?.type;
-        if (base && bt?.kind === AstKind.POINTER) {
+        if (base && bt?.kind === AstKind.POINTER && !pointeeOf(context, expression.right)) {
             const elemSize = context.programAnalysis.sizeOfType(bt.pointee, context.thisBind) || 8;
             const off = `(i32.mul (i32.wrap_i64 ${context.lowering.emitValue(context, expression.right)}) (i32.const ${elemSize}))`;
             const addr = `(${expression.operator === BinaryOp.ADD ? "i32.add" : "i32.sub"} ${base.addr} ${off})`;
@@ -311,11 +311,12 @@ function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Ex
         // *ptr: a pointer param/local holds the pointed-to address, so dereferencing yields that address.
         const pn = resolveExpressionAddress(context, expression.argument);
         const pt = pn?.type ? context.programAnalysis.derefType(pn.type) : null;
-        if (pn && pt?.kind === AstKind.POINTER) {
-            const pointee = pt.pointee;
+        // `*&x` is `x`; `*p++` has no address of its own, and its value is the address the step read or made.
+        const pointee = pt?.kind === AstKind.POINTER ? pt.pointee : pointeeOf(context, expression.argument);
+        if (pointee) {
             const byteSize = context.programAnalysis.sizeOfType(pointee, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS) || 8;
             return {
-                addr: pn.addr,
+                addr: pn?.addr ?? `(i32.wrap_i64 ${context.lowering.emitValue(context, expression.argument)})`,
                 type: pointee,
                 size: byteSize,
                 layout: context.programAnalysis.layoutOfType(pointee, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS),

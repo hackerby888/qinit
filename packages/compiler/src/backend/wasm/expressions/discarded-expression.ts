@@ -1,6 +1,6 @@
 import { AstKind, BinaryOp, CAST_TEMPLATE_NAMES, UnaryOp, UpdateOp, WatNodeType } from "../../../shared/enums";
-import { emitScalarLoad, isSignedScalarType, emitScalarStore, localSlotName } from "../memory/memory-operations";
-import { isScalarValueSlot } from "../memory/reference-arguments";
+import { addrIr, emitScalarLoad, isSignedScalarType, emitScalarStore, localSlotName } from "../memory/memory-operations";
+import { isScalarValueSlot, pointerValue, pointerVariable } from "../memory/reference-arguments";
 import { describeShape } from "../calls/call-shape";
 import { classOperandName, emitOverloadedOperatorStatement, operatorUse } from "./operator-overload";
 import { subExpressions } from "../module/entry-context-validation";
@@ -119,6 +119,12 @@ export function emitIncrementOrDecrement(context: FunctionEmissionContext, expre
         context.programAnalysis.error(`no viable ${use!.name} for '${stepped}'`, argument.span);
         return "";
     }
+    // a pointer variable moves by the size of what it names: `p++` is `p = p + 1`.
+    const pointer = pointerVariable(context, argument);
+    if (pointer) {
+        const moved = { kind: AstKind.BINARY_OP, operator: operator === "i64.add" ? BinaryOp.ADD : BinaryOp.SUBTRACT, left: argument, right: { kind: AstKind.INT_LITERAL, value: "1", span: expression.span }, span: expression.span } as Expression;
+        return context.lowering.setLocal(context, pointer.name, addrIr(pointerValue(context, moved)));
+    }
     // Narrow incremented scalar locals so overflow matches C++.
     if (argument.kind === AstKind.IDENTIFIER && isScalarValueSlot(context, argument.name)) {
         const next = watIr.operation(operator, watIr.localGet(localSlotName(context, argument.name), WatNodeType.I64), watIr.i64Constant(1));
@@ -132,7 +138,7 @@ function stepThroughAddress(context: FunctionEmissionContext, expression: Expres
         context.programAnalysis.error(`cannot modify read-only '${describeShape(argument)}': ${addr.readOnly}`, expression.span);
         return "";
     }
-    // a pointer moves by the size of what it names, and the address held here is that object's, not the pointer's own.
+    // a pointer kept in memory moves by the size of what it names, which a step through its address does not do.
     if (addr?.type?.kind === AstKind.POINTER) {
         context.programAnalysis.error(`unsupported step of the pointer '${describeShape(argument)}'`, expression.span);
         return "";

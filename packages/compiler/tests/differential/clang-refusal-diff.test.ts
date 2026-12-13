@@ -104,8 +104,8 @@ const REFUSED: Record<
     "a mutator on an Array element reference": { source: constView(`state.mut().entries.get(0).flags.set(1, true);`), diagnostic: READ_ONLY },
     "a mutator on a LinkedList element reference": { source: constView(`state.mut().l.element(0).flags.set(40, true);`), diagnostic: READ_ONLY },
     "a hash key that declares no operator==": { source: hashKey(`state.mut().byPair.set(locals.key, input.x);`), diagnostic: /operator==/ },
-    // an operand with no type used to be computed as a 64-bit integer; it is refused, at its own column
-    "a dereference of a value that is not a pointer": { source: constView(`state.mut().a = *state.get().a + 1;`), diagnostic: /cannot type expression/ },
+    // a dereference that names nothing used to be computed as its operand, at 64 bits; it is refused, at its own column
+    "a dereference of a value that is not a pointer": { source: constView(`state.mut().a = *state.get().a + 1;`), diagnostic: /cannot read what 'state\.get\(0\)\.a' points at/ },
 };
 
 const ACCEPTED: Record<string, string> = {
