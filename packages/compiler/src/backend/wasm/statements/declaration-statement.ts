@@ -87,7 +87,9 @@ export function emitDeclarationStatement(context: FunctionEmissionContext, state
                     if (!context.refLocals) context.refLocals = new Map();
                     // Preserve pointer types for indexing; references bind to their referent type.
                     const refType = declared.kind === AstKind.POINTER ? declared : (node?.type ?? declared.referentType);
-                    context.refLocals.set(variableDeclaration.name, refType);
+                    // a reference to const keeps the word on its type, as a const local does.
+                    const toConst = declared.kind === AstKind.REFERENCE && declared.referentType.kind === AstKind.CONST && refType.kind !== AstKind.CONST;
+                    context.refLocals.set(variableDeclaration.name, toConst ? { kind: AstKind.CONST, valueType: refType } : refType);
                     context.lines.push(`    ${context.lowering.setLocal(context, variableDeclaration.name, addrIr(addr))}`);
                 } else {
                     context.programAnalysis.warn(`unsupported reference initializer for '${variableDeclaration.name}'`, variableDeclaration.initializer.span ?? statement.span);

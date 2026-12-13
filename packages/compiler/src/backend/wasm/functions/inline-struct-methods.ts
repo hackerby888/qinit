@@ -1,4 +1,4 @@
-import { AstKind, UnsupportedFeature, WatNodeType, type WatValueType } from "../../../shared/enums";
+import { AstKind, UnsupportedFeature, WatNodeType } from "../../../shared/enums";
 import { classifyMethodParam, takenByValue } from "../calls/containers";
 import { rankOverloads } from "../calls/overload-ranking";
 import { unsupportedError } from "../../../semantics/unsupported";
@@ -7,7 +7,7 @@ import type { TypeSpec, Expression, Statement, FunctionDecl, StructDecl } from "
 import { addrIr } from "../memory/memory-operations";
 import * as watIr from "../wat-ir";
 import { constQualifiedTarget, rejectMutatingCallOnReadOnly } from "../memory/address-resolution";
-import type { ReferenceSpills } from "../memory/reference-arguments";
+import { declaredConst, type ReferenceSpills } from "../memory/reference-arguments";
 function returnsAddress(type: TypeSpec): boolean {
     return type.kind === AstKind.REFERENCE || type.kind === AstKind.POINTER || (type.kind === AstKind.CONST && returnsAddress(type.valueType));
 }
@@ -100,15 +100,7 @@ export function emitInlineStructMethod(
     const self = context.lowering.allocateTemporaryLocalName(context);
     context.lines.push(`    ${context.lowering.setLocal(context, self, addrIr(objNode.addr))}`);
     const bind = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
-    const params = new Map<
-        string,
-        {
-            wasmType: WatValueType;
-            isAddr: boolean;
-            type: TypeSpec;
-            local?: string;
-        }
-    >();
+    const params: NonNullable<FunctionEmissionContext["params"]> = new Map();
     const spills: ReferenceSpills = new Map();
     for (let parameterIndex = 0; parameterIndex < fn.params.length; parameterIndex++) {
         const parameter = fn.params[parameterIndex];
@@ -141,10 +133,12 @@ export function emitInlineStructMethod(
             isAddr: cls.isAddr,
             type: paramType,
             local: slot,
+            readOnly: declaredConst(parameter.name, parameter.type),
         });
     }
     const save = {
         thisLayout: context.thisLayout,
+        thisReadOnly: context.thisReadOnly,
         thisType: context.thisType,
         thisAddr: context.thisAddr,
         params: context.params,
@@ -157,6 +151,7 @@ export function emitInlineStructMethod(
         retTypeName: context.retTypeName,
     };
     context.thisLayout = objNode.layout ?? undefined;
+    context.thisReadOnly = fn.isConst ? `'${fn.name}' is a const method` : undefined;
     context.thisType = objNode.type ?? undefined;
     context.thisAddr = `(local.get $${self})`;
     context.params = params;

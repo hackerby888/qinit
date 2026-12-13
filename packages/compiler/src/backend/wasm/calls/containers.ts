@@ -11,7 +11,7 @@ import * as watIr from "../wat-ir";
 import { chooseMethod } from "./overload-ranking";
 import { deducedArgumentType, methodReturnType } from "../expressions/conversions";
 import { parsedAggregateLayout } from "./qpi";
-import { aheadOfExpression, callThenWriteBacks, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
+import { aheadOfExpression, callThenWriteBacks, declaredConst, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
 // Compiling instantiated container methods from the real qpi.h bodies: references and aggregates pass by address (i32), scalars by value (i64).
 export function classifyMethodParam(
     programAnalysis: ProgramAnalysis,
@@ -194,6 +194,7 @@ export function emitTemplateMethod(
         // `return e` converts e to the declared return type, which is the instantiated one, so a method returning T narrows to whatever T became.
         retTypeName: cm.retType?.kind === AstKind.NAME ? cm.retType.name : undefined,
         thisLayout,
+        thisReadOnly: def.isConst ? `'${def.name}' is a const method` : undefined,
         thisType: type,
         thisBind: bind,
         staticConsts: programAnalysis.staticConstsOf(type.name, bind),
@@ -212,6 +213,7 @@ export function emitTemplateMethod(
             wasmType: fnParam.wasmType,
             isAddr: fnParam.isAddr,
             type: fnParam.concreteType ?? programAnalysis.substInBindings(programAnalysis.derefType(fnParam.type), bind),
+            readOnly: declaredConst(fnParam.name, fnParam.type),
         });
     if (def.body) context.lowering.collectFunctionLocals(def.body, context);
     context.lowering.bindPrivateCopies(context, cm.functionParameters.filter(takenByValue).map((fnParam) => fnParam.name), bind);

@@ -1,5 +1,5 @@
 import { AstKind, WatNodeType, type WatValueType } from "../../../shared/enums";
-import { writesThroughAParameter } from "../memory/reference-arguments";
+import { declaredConst, writesThroughAParameter } from "../memory/reference-arguments";
 import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { firstInfidelitySince } from "../../../semantics/analysis-diagnostics";
 import { emitHelperFunction } from "../functions/function-emitter";
@@ -47,6 +47,7 @@ export function compileLibraryFunction(
             type: programAnalysis.derefType(parameter.type),
             byValAgg,
             readOnlyRef,
+            readOnly: declaredConst(parameter.name, parameter.type),
             defaultValue: parameter.defaultValue,
         };
     });
@@ -251,6 +252,7 @@ export function compileLibraryFunctionInstance(
             type: concrete,
             byValAgg,
             readOnlyRef,
+            readOnly: declaredConst(parameter.name, parameter.type),
             defaultValue: parameter.defaultValue,
         };
     });

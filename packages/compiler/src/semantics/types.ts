@@ -98,6 +98,7 @@ export interface CompiledHelperMetadata {
         type: TypeSpec;
         byValAgg?: boolean;
         readOnlyRef?: boolean; // a `const T&` scalar kept as an address: the argument is named when it can be, copied otherwise
+        readOnly?: string; // why the parameter's object is const, when it is declared so
         defaultValue?: Expression; // the declared default, so overload viability and call emission both see it
     }[];
     retIsValue: boolean; // returns a scalar i64 (vs void)

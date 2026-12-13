@@ -97,6 +97,11 @@ export function writesThroughAParameter(parameters: readonly { type: TypeSpec }[
     return parameters.some((parameter) => parameter.type.kind === AstKind.POINTER || (parameter.type.kind === AstKind.REFERENCE && parameter.type.referentType.kind !== AstKind.CONST));
 }
 
+/** Why an object declared with this type is const, when it is: const itself, or a reference to const. */
+export function declaredConst(name: string, declared: TypeSpec): string | undefined {
+    return declared.kind === AstKind.CONST || (declared.kind === AstKind.REFERENCE && declared.referentType.kind === AstKind.CONST) ? `'${name}' is const` : undefined;
+}
+
 // the slot a call gave a local bound only to const references so far, so a mutable reference listed later takes the same one.
 const constSlots = new WeakMap<ReferenceSpills, Map<string, watIr.WatNode>>();
 

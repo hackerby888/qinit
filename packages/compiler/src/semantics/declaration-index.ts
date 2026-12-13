@@ -301,9 +301,17 @@ export function registerTopLevelDeclarations(
             } else if (sep > 0 && fn.body) {
                 const cls = ownerBase;
                 const method = fn.name.slice(sep + 2);
+                const written = declaration.kind === AstKind.FUNCTION_TEMPLATE ? (fn.functionParameters ?? []) : (declaration as FunctionDecl).params;
+                const spelled = (type: TypeSpec) => programAnalysis.typeKey(programAnalysis.derefType(type));
+                const declaredIn = programAnalysis.globalStructs.get(owner) ?? programAnalysis.globalStructs.get(cls);
+                const inClass = (programAnalysis.templates.get(cls) ?? declaredIn)?.members.filter((member): member is FunctionDecl => member.kind === AstKind.FUNCTION && member.name === method && member.params.length === written.length);
+                // `static` is written on the declaration in the class alone, so the body takes it from there: of several of one count, the one spelling the same parameter types.
+                const isStatic = fn.isStatic || !!(inClass?.find((member) => member.params.every((parameter, index) => spelled(parameter.type) === spelled(written[index].type))) ?? inClass?.[0])?.isStatic;
                 const methodDefinition: FunctionTemplateDecl =
                     declaration.kind === AstKind.FUNCTION_TEMPLATE
-                        ? fn
+                        ? isStatic && !fn.isStatic
+                            ? { ...fn, isStatic }
+                            : fn
                         : {
                               kind: AstKind.FUNCTION_TEMPLATE,
                               name: method,
@@ -313,7 +321,7 @@ export function registerTopLevelDeclarations(
                               body: fn.body,
                               isConstexpr: fn.isConstexpr,
                               isConst: fn.isConst,
-                              isStatic: fn.isStatic,
+                              isStatic,
                               span: fn.span,
                           };
                 programAnalysis.namespaceContexts.set(methodDefinition, lookupContext);
@@ -324,7 +332,6 @@ export function registerTopLevelDeclarations(
                 }
                 keepMethodBody(programAnalysis.methodBodies, cls, method, methodDefinition);
                 // beside the bodies its struct holds inline, or a call would be settled among those alone.
-                const declaredIn = programAnalysis.globalStructs.get(owner) ?? programAnalysis.globalStructs.get(cls);
                 if (declaredIn) keepMethodBody(programAnalysis.methodBodiesByDeclaration, declaredIn, method, methodDefinition);
                 if (!programAnalysis.templateMethods.has(cls)) programAnalysis.templateMethods.set(cls, new Map());
                 // first definition wins (skip explicit specializations like HashFunction<m256i>)

@@ -162,6 +162,7 @@ export function emitHelperFunction(
             wasmType: parameter.wasmType,
             isAddr: parameter.isAddr,
             type: parameter.type,
+            readOnly: parameter.readOnly,
         });
     if (fn.body) context.lowering.collectFunctionLocals(fn.body, context);
     bindPrivateCopies(context, info.params.filter((parameter) => parameter.byValAgg).map((parameter) => parameter.name), bind ?? EMPTY_TEMPLATE_BINDINGS);

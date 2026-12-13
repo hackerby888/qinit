@@ -1,5 +1,5 @@
 import { AstKind, WatNodeType, type WatValueType } from "../../../shared/enums";
-import { writesThroughAParameter } from "../memory/reference-arguments";
+import { declaredConst, writesThroughAParameter } from "../memory/reference-arguments";
 import type { ProgramAnalysis } from "../../../semantics/program-analysis";
 import type { FunctionDecl, StructDecl } from "../../../ast";
 import type { CompiledHelperMetadata } from "../types";
@@ -98,6 +98,7 @@ function registerHelperFunction(programAnalysis: ProgramAnalysis, declaration: F
             type: programAnalysis.derefType(parameter.type),
             byValAgg: isByValueAggregate,
             readOnlyRef,
+            readOnly: declaredConst(parameter.name, parameter.type),
             defaultValue: parameter.defaultValue,
         };
     });

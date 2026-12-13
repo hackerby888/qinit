@@ -2,6 +2,7 @@ import { AstKind, WatNodeType } from "../../../shared/enums";
 import { argumentAddress } from "./call-shape";
 import { compileContainerMethod, takenByValue } from "./containers";
 import { addrIr } from "../memory/memory-operations";
+import { rejectMutatingCallOnReadOnly } from "../memory/address-resolution";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression } from "../../../ast";
 import * as watIr from "../wat-ir";
@@ -72,6 +73,7 @@ export function emitThisCall(
     const argumentTypes = () => expression.callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument));
     const cm = compileContainerMethod(context.programAnalysis, context.thisType, methodNameOnly, expression.callArguments.length, argumentTypes);
     if (!cm) return null;
+    rejectMutatingCallOnReadOnly(context, { readOnly: context.thisReadOnly }, cm, `${ownerName}::${methodNameOnly}`, expression.span);
     const spills: ReferenceSpills = new Map();
     const methodArgumentOperands = cm.functionParameters.map((fp, fnParamIndex) => {
         const methodArgument = expression.callArguments[fnParamIndex] ?? fp.defaultValue;

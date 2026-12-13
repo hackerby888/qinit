@@ -34,6 +34,7 @@ export interface FunctionEmissionContext {
             isAddr: boolean;
             type: TypeSpec;
             local?: string;
+            readOnly?: string;
         }
     >; // value-helper / method parameters (local overrides the wasm slot name when inlining)
     retIsValue?: boolean; // function returns a scalar value (return <expr>)
@@ -43,6 +44,7 @@ export interface FunctionEmissionContext {
     retAddr?: string; // helper returns an aggregate (id/struct) by value: `return e` copies e here
     retAggSize?: number;
     thisLayout?: StructLayout; // when compiling a container method: layout of *this
+    thisReadOnly?: string; // why *this is const: the method being compiled is
     thisType?: TypeSpec; // the container template_instance (HashMap<id,uint64,1024>)
     thisBind?: TemplateBindings; // template-param bindings (KeyT→id, L→1024, ...) for the body
     staticConsts?: Map<string, bigint>; // the container's static constexpr members (_nEncodedFlags, ...)

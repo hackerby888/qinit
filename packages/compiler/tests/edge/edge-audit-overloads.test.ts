@@ -794,7 +794,147 @@ const NESTED: Rows = {
     "a nested struct whose owner is named through an alias": [["struct Outer { struct Inner { uint64 kept; Inner& take(uint8 a) { kept = 1; return *this; } Inner& take(uint64 a) { kept = 2; return *this; } }; Inner inner; };", "typedef Outer Other;"], `uint8 small = 1; uint64 big = 1; Other other; uint64 first = other.inner.take(small).kept; uint64 second = other.inner.take(big).kept; ${result("first * 10 + second")}`, 12n],
 };
 
+const CONST_BOX = "struct Box { uint64 kept; uint64 list[2]; uint64 peek() const { return kept; } void poke() { kept += 5; } uint64& own() { return kept; } };";
+const HOLDS_BOX = "struct Outer { Box inner; uint64 after; };";
+const READS_BOX = "static uint64 read(const Box& b) { return b.kept; }";
+const MADE = "Box made; made.kept = 7; made.list[0] = 0; made.list[1] = 3;";
+const OTHER_BOX = "Box other; other.kept = 1; other.list[0] = 0; other.list[1] = 0;";
+const WRITTEN = /cannot (assign to|modify) (const|read-only) /;
+const NOT_CONST = (name: string) => new RegExp(`cannot call non-const method '${name}' on a read-only value`);
+// how an object comes to be const, and the name it is then reached by.
+const CONST_OBJECTS: Record<string, [setup: string, name: string]> = {
+    "a const local": [`${MADE} const Box box = made;`, "box"],
+    "a reference to const": [`${MADE} const Box& box = made;`, "box"],
+    "a field of a const local": ["Outer made; made.inner.kept = 7; made.inner.list[0] = 0; made.inner.list[1] = 3; made.after = 0; const Outer outer = made;", "outer.inner"],
+    "an element of a const array": [`${MADE} const Box boxes[2] = {made, made};`, "boxes[1]"],
+    "a pointer to const": [`${MADE} const Box* held = &made;`, "(*held)"],
+};
+// the same object declared with no const: every write below goes through.
+const PLAIN_OBJECTS: typeof CONST_OBJECTS = {
+    "a plain local": [`${MADE} Box box = made;`, "box"],
+    "a plain reference": [`${MADE} Box& box = made;`, "box"],
+};
+const CONST_READS: Record<string, [read: (object: string) => string, expected: bigint]> = {
+    "a const method called": [(object) => `${object}.peek()`, 7n],
+    "handed to a helper that reads it": [(object) => `read(${object})`, 7n],
+    "a field and an element read": [(object) => `${object}.kept * 10 + ${object}.list[1]`, 73n],
+};
+// what writes the object, what refuses it on a const one, and what a plain one holds after it.
+const CONST_WRITES: Record<string, [write: (object: string) => string, message: RegExp, expected: bigint]> = {
+    "its field written": [(object) => `${object}.kept = 1;`, WRITTEN, 13n],
+    "its field stepped": [(object) => `${object}.kept += 1;`, WRITTEN, 83n],
+    "its field incremented": [(object) => `${object}.kept++;`, WRITTEN, 83n],
+    "an element of its array written": [(object) => `${object}.list[1] = 1;`, WRITTEN, 71n],
+    "a non-const method called": [(object) => `${object}.poke();`, NOT_CONST("Box::poke"), 123n],
+    "the reference result of a non-const method written": [(object) => `${object}.own() = 1;`, NOT_CONST("Box::own"), 13n],
+    "assigned whole": [(object) => `${OTHER_BOX} ${object} = other;`, WRITTEN, 10n],
+};
+const STATIC_IN = "struct Box { uint64 kept; static uint64 seven() { return 7; } uint64 ask() const { return seven() + kept; } };";
+// `static` stands on the declaration in the class alone; the body written outside has to take it from there.
+const STATIC_OUT = [
+    "struct OverEdgeOut { uint64 kept; static uint64 seven(); uint64 ask() const; uint64 peek() const; void poke(); };",
+    "uint64 OverEdgeOut::seven() { return 7; } uint64 OverEdgeOut::ask() const { return seven() + kept; } uint64 OverEdgeOut::peek() const { return kept; } void OverEdgeOut::poke() { kept += 5; }",
+];
+const STATIC_OUT_TEMPLATE = [
+    "template <typename T> struct OverEdgeHold { T kept; static uint64 seven(); uint64 ask() const; void poke(); };",
+    "template <typename T> uint64 OverEdgeHold<T>::seven() { return 7; } template <typename T> uint64 OverEdgeHold<T>::ask() const { return seven() + kept; } template <typename T> void OverEdgeHold<T>::poke() { kept += 5; }",
+];
+// a static and a non-static method of one name and one count, both written outside: each body takes the word from its own declaration.
+const mixedStatics = (asks: string) => [
+    "struct OverEdgeMix { uint64 kept; static uint64 pick(uint8 a); uint64 pick(uint64 a); uint64 ask() const; };",
+    `uint64 OverEdgeMix::pick(uint8 a) { return 1; } uint64 OverEdgeMix::pick(uint64 a) { kept += 1; return 2; } uint64 OverEdgeMix::ask() const { ${asks} }`,
+];
+// a struct nested in a class template: its reference-returning methods are lowered in place, on a path of their own.
+const nodeInHolder = (members: string, holder = "") => `template <typename T> struct Holder { struct Node { uint64 kept; ${members} }; Node node; uint64 own; ${holder} };`;
+const LENDS_BOX = "static Box lend() { Box made; made.kept = 7; made.list[0] = 0; made.list[1] = 3; return made; }";
+const CONST_MEMBERS = [CONST_BOX, HOLDS_BOX, READS_BOX];
+const boxRead = CONST_READS["a field and an element read"][0];
+
+// an object declared const is read as any other and never written; the word const changes nothing else.
+const CONST_ROWS: Rows = {
+    ...Object.fromEntries(Object.entries({ ...CONST_OBJECTS, ...PLAIN_OBJECTS }).flatMap(([object, [setup, name]]) => Object.entries(CONST_READS).map(([reading, [read, expected]]) => [`${object}, ${reading}`, [CONST_MEMBERS, `${setup} ${result(read(name))}`, expected]]))),
+    ...Object.fromEntries(Object.entries(PLAIN_OBJECTS).flatMap(([object, [setup, name]]) => Object.entries(CONST_WRITES).map(([writing, [write, , expected]]) => [`${object}, ${writing}`, [CONST_MEMBERS, `${setup} ${write(name)} ${result(boxRead(name))}`, expected]]))),
+    "a const number read": [[], `const uint64 n = 5; ${result("n + 1")}`, 6n],
+    "a const number copied, the copy written": [[], `const uint64 n = 5; uint64 m = n; m += 1; ${result("m * 10 + n")}`, 65n],
+    "a const local copied, the copy written": [[CONST_BOX], `${MADE} const Box box = made; Box copy = box; copy.poke(); ${result("copy.kept * 100 + box.kept")}`, 1207n],
+    "the object a reference to const names, written by its own name": [[CONST_BOX], `${MADE} const Box& box = made; made.poke(); ${result("box.peek()")}`, 12n],
+    "a reference to const of a field, the object written by its own name": [[CONST_BOX, HOLDS_BOX], `Outer outer; outer.inner.kept = 7; outer.after = 0; const Box& seen = outer.inner; outer.inner.poke(); ${result("seen.kept")}`, 12n],
+    "a const local given by value to a helper that writes its copy": [[CONST_BOX, "static uint64 bump(Box b) { b.kept += 1; return b.kept; }"], `${MADE} const Box box = made; ${result("bump(box) * 100 + box.kept")}`, 807n],
+    "a const local handed on to a method that reads it": [[CONST_BOX, "struct Use { uint64 kept; uint64 take(const Box& b) const { return b.peek() + b.list[1]; } };"], `${MADE} const Box box = made; Use use; use.kept = 0; ${result("use.take(box)")}`, 10n],
+    "a const id, a limb read": [[], `const id who = id(5, 0, 0, 0); ${result("who.u64._0")}`, 5n],
+    "a const wide number, its halves read": [[], `const uint128 wide(1, 5); ${result("wide.high * 10 + wide.low")}`, 15n],
+    "a const array of numbers, its elements read": [[], `const uint64 list[2] = {5, 6}; ${result("list[0] * 10 + list[1]")}`, 56n],
+    "a const reference to the state's data, read": [[], `state.mut().spare = 7; const StateData& seen = state.get(); ${result("seen.spare")}`, 7n],
+    "a const method writes a local copy of its object": [["struct Good { uint64 kept; void poke() { kept += 5; } uint64 twice() const { Good mine = *this; mine.poke(); return mine.kept; } };"], `Good good; good.kept = 7; ${result("good.twice() * 100 + good.kept")}`, 1207n],
+    "a const method writes a parameter taken by reference": [[CONST_BOX, "struct Good { uint64 kept; void feed(Box& other) const { other.poke(); other.kept += kept; } };"], `Good good; good.kept = 7; ${OTHER_BOX} good.feed(other); ${result("other.kept")}`, 13n],
+    "a const method writes a local number": [["struct Good { uint64 kept; uint64 more() const { uint64 n = kept; n += 1; return n; } };"], `Good good; good.kept = 7; ${result("good.more()")}`, 8n],
+    "a method writes after a const method of it ran": [["struct Good { uint64 kept; uint64 peek() const { return kept; } void grow() { kept = peek() + 1; kept += peek(); } };"], `Good good; good.kept = 7; good.grow(); ${result("good.kept")}`, 16n],
+    "a const method calls a helper with its field": [["static uint64 twice(uint64 a) { return a * 2; }", "struct Good { uint64 kept; uint64 ask() const { return twice(kept); } };"], `Good good; good.kept = 7; ${result("good.ask()")}`, 14n],
+    "a const method reads through a const sibling": [["struct Good { uint64 kept; uint64 peek() const { return kept; } uint64 ask() const { return peek() + this->peek(); } };"], `Good good; good.kept = 7; ${result("good.ask()")}`, 14n],
+    "a method copies a parameter taken by reference to const and writes the copy": [[CONST_BOX, "struct Use { uint64 kept; uint64 take(const Box& b) const { Box mine = b; mine.poke(); return mine.kept; } };"], `${MADE} Use use; use.kept = 0; ${result("use.take(made) * 100 + made.kept")}`, 1207n],
+    "a helper copies a parameter taken by reference to const and writes the copy": [[CONST_BOX, "static uint64 use(const Box& b) { Box mine = b; mine.poke(); return mine.kept; }"], `${MADE} ${result("use(made) * 100 + made.kept")}`, 1207n],
+    "a helper binds such a parameter again and reads": [[CONST_BOX, "static uint64 use(const Box& b) { const Box& again = b; return again.peek(); }"], `${MADE} ${result("use(made)")}`, 7n],
+    "a const method calls a static sibling": [[STATIC_IN], `Box box; box.kept = 1; ${result("box.ask()")}`, 8n],
+    "a static method called on a const local": [[STATIC_IN], `Box made; made.kept = 1; const Box box = made; ${result("box.seven() + box.ask()")}`, 15n],
+    "a static method named through its class from a const method": [["struct Box { uint64 kept; static uint64 seven() { return 7; } uint64 ask() const { return Box::seven() + kept; } };"], `Box box; box.kept = 1; ${result("box.ask()")}`, 8n],
+    "a const method calls a static sibling written outside the class": [[], `OverEdgeOut box; box.kept = 1; ${result("box.ask()")}`, 8n, STATIC_OUT],
+    "a static method written outside the class called on a const local": [[], `OverEdgeOut made; made.kept = 1; const OverEdgeOut box = made; ${result("box.seven() + box.ask() * 10 + box.peek() * 100")}`, 187n, STATIC_OUT],
+    "a non-const method written outside the class called on a plain local": [[], `OverEdgeOut box; box.kept = 1; box.poke(); ${result("box.kept")}`, 6n, STATIC_OUT],
+    "a class template, a const method calls a static sibling written outside": [[], `OverEdgeHold<uint64> hold; hold.kept = 1; ${result("hold.ask()")}`, 8n, STATIC_OUT_TEMPLATE],
+    "a class template, a static method written outside called on a const local": [[], `OverEdgeHold<uint64> made; made.kept = 1; const OverEdgeHold<uint64> hold = made; ${result("hold.seven() + hold.ask() * 10")}`, 87n, STATIC_OUT_TEMPLATE],
+    "a static method written outside beside a non-static one of its name": [[], `OverEdgeMix mix; mix.kept = 0; ${result("mix.ask() * 10 + mix.kept")}`, 10n, mixedStatics("uint8 small = 1; return pick(small);")],
+    "a static method written outside whose declaration spells a type another way": [[], `OverEdgeAlias box; box.kept = 7; ${result("box.ask()")}`, 14n, ["typedef uint64 OverEdgeNum;", "struct OverEdgeAlias { uint64 kept; static uint64 twice(OverEdgeNum a); uint64 ask() const; };", "uint64 OverEdgeAlias::twice(uint64 a) { return a * 2; } uint64 OverEdgeAlias::ask() const { return twice(kept); }"]],
+    "a static method written outside beside one of its name with another count": [[], `OverEdgeCount box; box.kept = 7; uint64 asked = box.ask(); ${result("asked * 100 + box.twice(1)")}`, 1508n, ["struct OverEdgeCount { uint64 kept; static uint64 twice(uint64 a, uint64 b); uint64 twice(uint64 a); uint64 ask() const; };", "uint64 OverEdgeCount::twice(uint64 a, uint64 b) { return a * 2 + b; } uint64 OverEdgeCount::twice(uint64 a) { kept += a; return kept; } uint64 OverEdgeCount::ask() const { return twice(kept, 1); }"]],
+    "a method writes after a const method of a struct nested in a class template ran": [[nodeInHolder("const Node& me() const { return *this; }", "uint64 grow() { own = node.me().kept + 1; own += 1; return own; }")], `Holder<uint64> holder; holder.node.kept = 7; holder.own = 0; ${result("holder.grow()")}`, 9n],
+    "a reference to const bound to a helper's result, read": [[CONST_BOX, LENDS_BOX], `const Box& box = lend(); ${result(boxRead("box"))}`, 73n],
+    "a method writes after a const reference method of it ran": [["struct Good { uint64 kept; const uint64& seen() const { return kept; } void grow() { uint64 was = this->seen(); kept = was + 1; } };"], `Good good; good.kept = 7; good.grow(); ${result("good.kept")}`, 8n],
+};
+
+const SPOILS = (body: string) => `struct Bad { uint64 kept; uint64 list[2]; void poke() { kept += 5; } ${body} };`;
+const ONE_BAD = "Bad bad; bad.kept = 7; bad.list[0] = 0; bad.list[1] = 0;";
+const IN_CONST_METHOD = /cannot (assign to|modify) read-only '[^']*': 'spoil' is a const method/;
+const CONST_REFUSALS: Record<string, [members: string[], body: string, message: RegExp, fileScope?: string[]]> = {
+    ...Object.fromEntries(Object.entries(CONST_OBJECTS).flatMap(([object, [setup, name]]) => Object.entries(CONST_WRITES).map(([writing, [write, message]]) => [`${object}, ${writing}`, [CONST_MEMBERS, `${setup} ${write(name)} ${result(boxRead(name))}`, message]]))),
+    "a const local handed to a helper that writes it": [[CONST_BOX, "static void write(Box& b) { b.kept = 1; }"], `${MADE} const Box box = made; write(box); ${result("box.kept")}`, /argument 1 to 'write' cannot bind to a non-const reference/],
+    "a const number written": [[], `const uint64 n = 5; n = 6; ${result("n")}`, WRITTEN],
+    "a reference to a const number written": [[], `locals.wide = 5; const uint64& n = locals.wide; n = 6; ${result("locals.wide")}`, WRITTEN],
+    "a const id, a limb written": [[], `const id who = id(5, 0, 0, 0); who.u64._0 = 1; ${result("who.u64._0")}`, WRITTEN],
+    "a const wide number, a half written": [[], `const uint128 wide(1, 5); wide.low = 1; ${result("wide.low")}`, WRITTEN],
+    "a const array of numbers, an element written": [[], `const uint64 list[2] = {5, 6}; list[1] = 1; ${result("list[1]")}`, WRITTEN],
+    "a const method writes its field": [[SPOILS("void spoil() const { kept = 9; }")], `${ONE_BAD} bad.spoil(); ${result("bad.kept")}`, IN_CONST_METHOD],
+    "a const method writes its field through this": [[SPOILS("void spoil() const { this->kept = 9; }")], `${ONE_BAD} bad.spoil(); ${result("bad.kept")}`, IN_CONST_METHOD],
+    "a const method steps its field": [[SPOILS("void spoil() const { kept++; }")], `${ONE_BAD} bad.spoil(); ${result("bad.kept")}`, IN_CONST_METHOD],
+    "a const method writes an element of its array": [[SPOILS("void spoil() const { list[1] = 9; }")], `${ONE_BAD} bad.spoil(); ${result("bad.list[1]")}`, IN_CONST_METHOD],
+    "a const method assigns its whole object": [[SPOILS("void spoil(const Bad& other) const { *this = other; }")], `${ONE_BAD} Bad other; other.kept = 1; other.list[0] = 0; other.list[1] = 0; bad.spoil(other); ${result("bad.kept")}`, IN_CONST_METHOD],
+    "a const method that returns a reference writes its field": [[SPOILS("const uint64& spoil() const { kept = 9; return kept; }")], `${ONE_BAD} ${result("bad.spoil()")}`, IN_CONST_METHOD],
+    "a const method of a class template writes its field": [["template <typename T> struct Hold { T kept; void spoil() const { kept = 9; } };"], `Hold<uint64> hold; hold.kept = 7; hold.spoil(); ${result("hold.kept")}`, IN_CONST_METHOD],
+    "a const method calls a non-const sibling": [[SPOILS("uint64 spoil() const { poke(); return kept; }")], `${ONE_BAD} ${result("bad.spoil()")}`, NOT_CONST("Bad::poke")],
+    "a const method calls a non-const sibling through this": [[SPOILS("uint64 spoil() const { this->poke(); return kept; }")], `${ONE_BAD} ${result("bad.spoil()")}`, NOT_CONST("Bad::poke")],
+    "a const method calls a non-const method of its field": [[CONST_BOX, "struct Bad { Box inner; uint64 spoil() const { inner.poke(); return inner.kept; } };"], `Bad bad; bad.inner.kept = 7; ${result("bad.spoil()")}`, NOT_CONST("Box::poke")],
+    "a helper writes its parameter taken by reference to const": [[CONST_BOX, "static uint64 use(const Box& b) { b.kept = 1; return b.kept; }"], `${MADE} ${result("use(made)")}`, WRITTEN],
+    "a helper calls a non-const method on its parameter taken by reference to const": [[CONST_BOX, "static uint64 use(const Box& b) { b.poke(); return b.kept; }"], `${MADE} ${result("use(made)")}`, NOT_CONST("Box::poke")],
+    "a helper calls a non-const method on its parameter taken by const value": [[CONST_BOX, "static uint64 use(const Box b) { b.poke(); return b.kept; }"], `${MADE} ${result("use(made)")}`, NOT_CONST("Box::poke")],
+    "a helper binds its const parameter again and writes": [[CONST_BOX, "static uint64 use(const Box& b) { const Box& again = b; again.poke(); return again.kept; }"], `${MADE} ${result("use(made)")}`, NOT_CONST("Box::poke")],
+    "a method writes its parameter taken by reference to const": [[CONST_BOX, "struct Use { uint64 kept; uint64 take(const Box& b) const { b.kept = 1; return b.kept; } };"], `${MADE} Use use; use.kept = 0; ${result("use.take(made)")}`, WRITTEN],
+    "a method calls a non-const method on its parameter taken by reference to const": [[CONST_BOX, "struct Use { uint64 kept; uint64 take(const Box& b) const { b.poke(); return b.kept; } };"], `${MADE} Use use; use.kept = 0; ${result("use.take(made)")}`, NOT_CONST("Box::poke")],
+    "a reference-returning method calls a non-const method on such a parameter": [[CONST_BOX, "struct Use { uint64 kept; uint64& take(const Box& b) { b.poke(); kept = b.kept; return kept; } };"], `${MADE} Use use; use.kept = 0; ${result("use.take(made)")}`, NOT_CONST("Box::poke")],
+    "a method calls a non-const method on its parameter taken by const value": [[CONST_BOX, "struct Use { uint64 kept; uint64 take(const Box b) const { b.poke(); return b.kept; } };"], `${MADE} Use use; use.kept = 0; ${result("use.take(made)")}`, NOT_CONST("Box::poke")],
+    "a method writes its number taken by const value": [["struct Use { uint64 kept; uint64 take(const uint64 n) const { n += 1; return n; } };"], `Use use; use.kept = 0; ${result("use.take(5)")}`, WRITTEN],
+    "a non-const method written outside the class called on a const local": [[], `OverEdgeOut made; made.kept = 1; const OverEdgeOut box = made; box.poke(); ${result("box.kept")}`, NOT_CONST("OverEdgeOut::poke"), STATIC_OUT],
+    "a const method written outside the class writes its field": [[], `OverEdgeOut box; box.kept = 1; ${result("box.bad()")}`, /cannot assign to read-only 'kept': 'bad' is a const method/, [STATIC_OUT[0].replace("void poke();", "void poke(); uint64 bad() const;"), `${STATIC_OUT[1]} uint64 OverEdgeOut::bad() const { kept = 9; return kept; }`]],
+    "a const method written outside the class calls a non-const sibling": [[], `OverEdgeOut box; box.kept = 1; ${result("box.bad()")}`, NOT_CONST("OverEdgeOut::poke"), [STATIC_OUT[0].replace("void poke();", "void poke(); uint64 bad() const;"), `${STATIC_OUT[1]} uint64 OverEdgeOut::bad() const { poke(); return kept; }`]],
+    "a class template, a non-const method written outside called on a const local": [[], `OverEdgeHold<uint64> made; made.kept = 1; const OverEdgeHold<uint64> hold = made; hold.poke(); ${result("hold.kept")}`, NOT_CONST("OverEdgeHold::poke"), STATIC_OUT_TEMPLATE],
+    "a reference to const bound to a helper's result, a non-const method called": [[CONST_BOX, LENDS_BOX], `const Box& box = lend(); box.poke(); ${result("box.kept")}`, NOT_CONST("Box::poke")],
+    "a pointer to const written through, named as the cause": [[CONST_BOX], `${MADE} const Box* held = &made; held->kept = 1; ${result("made.kept")}`, /cannot assign to read-only '[^']*': the pointer targets a const value/],
+    "a pointer to const dereferenced and written, named as the cause": [[CONST_BOX], `${MADE} const Box* held = &made; (*held).kept = 1; ${result("made.kept")}`, /cannot assign to read-only '[^']*': the pointer targets a const value/],
+    "a struct nested in a class template, its const method writes its field": [[nodeInHolder("const uint64& spoil() const { kept = 9; return kept; }")], `Holder<uint64> holder; holder.node.kept = 7; ${result("holder.node.spoil()")}`, IN_CONST_METHOD],
+    "a struct nested in a class template, a non-const method called on its parameter taken by reference to const": [[CONST_BOX, nodeInHolder("uint64& take(const Box& b) { b.poke(); kept = b.kept; return kept; }")], `${MADE} Holder<uint64> holder; holder.node.kept = 0; ${result("holder.node.take(made)")}`, NOT_CONST("Box::poke")],
+    "a function template calls a non-const method on its parameter taken by reference to const": [[CONST_BOX, "template <typename T> static uint64 use(const T& b) { b.poke(); return b.kept; }"], `${MADE} ${result("use(made)")}`, NOT_CONST("Box::poke")],
+    "a file-scope function calls a non-const method on its parameter taken by reference to const": [[], `OverEdgeBoxed box; box.kept = 7; ${result("OverEdgeSpoil(box)")}`, NOT_CONST("OverEdgeBoxed::poke"), ["struct OverEdgeBoxed { uint64 kept; void poke() { kept += 5; } };", "static uint64 OverEdgeSpoil(const OverEdgeBoxed& b) { b.poke(); return b.kept; }"]],
+};
+
 const TABLES: Record<string, Rows> = {
+    "an object that is const": CONST_ROWS,
     "an operator a class declares": OPERATORS,
     "a struct inside a nested struct": NESTED,
     "two structs of one bare name": SHARED_NAMES,
@@ -862,6 +1002,7 @@ const REFUSED: Record<string, [members: string[], body: string, message: RegExp,
 
 // a value that reaches the parameter in none of the four ways: clang refuses each of these too.
 const REFUSED_BY_BOTH: typeof REFUSED = {
+    ...CONST_REFUSALS,
     "two file-scope structs, given a number": [[], result("OverEdgeFree(5)"), /no overload of 'OverEdgeFree' takes these arguments/, ["struct OverEdgeA { uint64 kept; }; struct OverEdgeB { uint64 kept; };", "static uint64 OverEdgeFree(const OverEdgeA& a) { return 1; }", "static uint64 OverEdgeFree(const OverEdgeB& a) { return 2; }"]],
     "a number for a struct with no constructor": [[PAIR, TAKES_PAIR], result("take(5)"), NO_TAKE],
     "a local number for a struct with no constructor": [[PAIR, TAKES_PAIR], `uint64 big = 5; ${result("take(big)")}`, NO_TAKE],
@@ -961,6 +1102,9 @@ const CLANG_ONLY: Record<string, [members: string[], body: string, message: RegE
     "a written copy constructor, a choice between an object and a temporary": [[COUNTING], `Box one(5); bit flag = true; Box two = flag ? one : Box(6); ${result("two.kept")}`, /a choice between an object and a temporary of a class that writes its copy constructor is not supported/, 11n],
     "a bare sibling's reference result copied": [[PAIR, "struct Rack { Pair got; Pair& ref() { return got; } uint64 viaSibling() { Pair two = ref(); return two.first; } };"], `Rack rack; rack.got.first = 5; rack.got.second = 6; ${result("rack.viaSibling()")}`, /a value given for 'Pair' has no address to take/, 5n],
     "a bare sibling's reference result copied, a written copy constructor": [[COUNTING, "struct Shelf { Box got; uint64 spare; Box& ref() { return got; } uint64 viaSibling() { Box two = ref(); return two.kept; } };"], `Shelf shelf{Box(5), 1}; ${result("shelf.viaSibling()")}`, /a value given for 'Box' has no address to take/, 11n],
+    "a bare sibling's reference to const read as a number": [["struct Good { uint64 kept; const uint64& seen() const { return kept; } void grow() { uint64 was = seen(); kept = was + 1; } };"], `Good good; good.kept = 7; good.grow(); ${result("good.kept")}`, /void or aggregate method Good::seen used as a scalar/, 8n],
+    "a const method whose argument fits the non-static one of a pair better": [[], `OverEdgeMix mix; mix.kept = 0; ${result("mix.ask()")}`, NOT_CONST("OverEdgeMix::pick"), 1n, mixedStatics("uint64 big = 1; return pick(big);")],
+    "a method called on a choice between two objects": [[CONST_BOX], `${MADE} const Box box = made; ${OTHER_BOX} uint64 flag = 1; ${result("(flag ? box : other).peek()")}`, /unsupported call as value \[paren\.peek\(0\)\]/, 7n],
     "a conversion function of a temporary": [[ONE, "struct Trio { uint64 a; uint64 b; uint64 c; operator One() const { return { a + b + c }; } };"], `One one = Trio{1, 2, 3}; ${result("one.first")}`, /a value given for 'One' has no address to take/, 6n],
     "a call operator": [["struct Box { uint64 kept; uint64 operator()(uint64 a) const { return a + kept; } };"], `Box box; box.kept = 10; ${result("box(5)")}`, /unsupported call as value \[box\(1\)\]/, 15n],
     "call operators by width": [["struct Box { uint64 kept; uint64 operator()(uint8 a) const { return 1; } uint64 operator()(uint64 a) const { return 2; } uint64 operator()(uint64 a, uint64 b) const { return 3; } };"], `uint8 small = 1; uint64 big = 1; Box box; ${result("box(small) * 100 + box(big) * 10 + box(big, big)")}`, /unsupported call as value \[box\(1\)\]/, 123n],

@@ -31,7 +31,7 @@ export function constQualifiedTarget(type: TypeSpec): boolean {
 // a non-const, non-static member function needs a non-const object
 export function rejectMutatingCallOnReadOnly(
     context: FunctionEmissionContext,
-    receiver: ResolvedAddress,
+    receiver: { readOnly?: string },
     method: {
         isConst?: boolean;
         isStatic?: boolean;
@@ -112,8 +112,15 @@ export function stripPtrRefConst(type: TypeSpec): TypeSpec {
 /** A functional-style construction spells its type as a plain or qualified name in callee position. */
 const CONSTRUCTOR_CALLEE_KINDS: ReadonlySet<AstKind> = new Set([AstKind.IDENTIFIER, AstKind.QUALIFIED_NAME]);
 const POINTS_AT_CONST = "the pointer targets a const value";
+const DECLARED_CONST = "it is declared const";
 
+/** The address an expression names. A type that says const gives the word up here: the object is of its class to every reader, and read-only. */
 export function resolveExpressionAddress(context: FunctionEmissionContext, expression: Expression): ResolvedAddress | null {
+    const found = resolveDeclaredAddress(context, expression);
+    return found?.type?.kind === AstKind.CONST ? { ...found, type: found.type.valueType, readOnly: found.readOnly ?? DECLARED_CONST } : found;
+}
+
+function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Expression): ResolvedAddress | null {
     const held = context.heldLvalues?.get(expression);
     if (held) return held;
 
@@ -153,6 +160,7 @@ export function resolveExpressionAddress(context: FunctionEmissionContext, expre
                 type: type.type,
                 size: context.programAnalysis.sizeOfType(type.type, templateBindings),
                 layout: context.programAnalysis.layoutOfType(type.type, templateBindings),
+                readOnly: type.readOnly,
             };
         }
         if (type) return null; // a scalar param has no address; don't let it fall through to the entry-fn names
@@ -206,6 +214,7 @@ export function resolveExpressionAddress(context: FunctionEmissionContext, expre
                     type: context.programAnalysis.substInBindings(fieldLayout.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS),
                     size: fieldLayout.size,
                     layout: context.programAnalysis.layoutOfType(fieldLayout.type, context.thisBind),
+                    readOnly: context.thisReadOnly,
                 };
         }
         return null;
@@ -254,6 +263,7 @@ export function resolveExpressionAddress(context: FunctionEmissionContext, expre
             type: context.thisType ?? null,
             size: context.thisLayout.size,
             layout: context.thisLayout,
+            readOnly: context.thisReadOnly,
         };
     }
     // Reinterpret pointer and reference casts at the same address.
