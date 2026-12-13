@@ -5,7 +5,7 @@ import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression } from "../../../ast";
 import * as watIr from "../wat-ir";
-import { spillForMutableReference, type ReferenceSpills, constReferenceTarget } from "./reference-arguments";
+import { addressPointedAt, spillForMutableReference, type ReferenceSpills, constReferenceTarget } from "./reference-arguments";
 // True if a type is an aggregate (id/m256i/struct/array) that lives in memory rather than an i64.
 export function isAggregate(context: FunctionEmissionContext, type: TypeSpec | null, size: number): boolean {
     if (!type) return size > 8;
@@ -108,6 +108,9 @@ export function argAddr(context: FunctionEmissionContext, expression: Expression
         const named = constReferenceTarget(context, expression, type, spills);
         if (named) return named;
     }
+    // a pointer parameter takes the address its argument points at, which a pointer kept in memory holds where it is kept.
+    const pointer = type?.kind === AstKind.POINTER ? context.lowering.resolveExpressionAddress(context, expression) : null;
+    if (pointer) return addressPointedAt(pointer);
     if (!copyConstScalar || !type) {
         const emittedAddress = context.lowering.emitAddress(context, expression);
         if (emittedAddress) return emittedAddress;

@@ -55,7 +55,7 @@ export interface FunctionEmissionContext {
             scratchDepth: number;
         }
     >; // C++ label → wasm block + RAII unwind depth
-    refLocals?: Map<string, TypeSpec>; // reference/pointer locals: name → referent type (holds an address)
+    refLocals?: Map<string, TypeSpec>; // reference/pointer locals: name → referent type (holds an address); a reference to a pointer stays a reference
     scratchpadLocals?: Set<string>; // __ScopedScratchpad locals: an i32 holding the scratch buffer base; `.ptr` reads it
     scratchpadScope?: string[]; // scratchpads live in the current scope chain — released LIFO at compound exit
     thisAddr?: string; // WAT for *this's address (default "(local.get $this)"); set when inlining a struct method
@@ -84,4 +84,5 @@ export interface ResolvedAddress {
     size: number;
     layout: StructLayout | null;
     readOnly?: string; // why this lvalue is const (a const reference return, a const cast); members and elements inherit it
+    byValue?: boolean; // a pointer with no address of its own (a pointer variable, `p + 1`, a cast): `addr` is the address it points at, not where it is kept
 }

@@ -138,14 +138,11 @@ function stepThroughAddress(context: FunctionEmissionContext, expression: Expres
         context.programAnalysis.error(`cannot modify read-only '${describeShape(argument)}': ${addr.readOnly}`, expression.span);
         return "";
     }
-    // a pointer kept in memory moves by the size of what it names, which a step through its address does not do.
-    if (addr?.type?.kind === AstKind.POINTER) {
-        context.programAnalysis.error(`unsupported step of the pointer '${describeShape(argument)}'`, expression.span);
-        return "";
-    }
     if (addr) {
+        // a pointer kept in memory moves by the size of what it names.
+        const unit = addr.type?.kind === AstKind.POINTER ? context.programAnalysis.sizeOfType(addr.type.pointee, context.thisBind) : 1;
         const load = emitScalarLoad(addr.addr, addr.size, isSignedScalarType(addr.type, context.programAnalysis));
-        const stored = `(${operator} ${load} (i64.const 1))`;
+        const stored = `(${operator} ${load} (i64.const ${unit}))`;
         return emitScalarStore(addr.addr, addr.size, stored);
     }
     throw new Error(`cannot increment or decrement '${describeShape(argument)}': not addressable`);

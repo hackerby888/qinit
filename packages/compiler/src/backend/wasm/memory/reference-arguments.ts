@@ -3,7 +3,7 @@
 import { AstKind, CAST_TEMPLATE_NAMES, UnaryOp, WatNodeType } from "../../../shared/enums";
 import type { Expression, TypeSpec } from "../../../ast";
 import { SCALAR_SIZE } from "../abi/tables";
-import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
+import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS, ResolvedAddress } from "../types";
 import * as watIr from "../wat-ir";
 
 // the slots one call hands out, by local: the address passed, the copy-in run at the call and the read-back run after it.
@@ -32,20 +32,25 @@ export function pointerVariable(context: FunctionEmissionContext, expression: Ex
 export function pointeeOf(context: FunctionEmissionContext, expression: Expression): TypeSpec | null {
     if (expression.kind === AstKind.PAREN) return pointeeOf(context, expression.expression);
     if (expression.kind === AstKind.UNARY_OP && expression.operator === UnaryOp.ADDRESS_OF) return context.lowering.inspectExpressionAddress(context, expression.argument)?.type ?? null;
-    if (expression.kind === AstKind.PREFIX_OP || expression.kind === AstKind.POSTFIX_OP) return pointerVariable(context, expression.argument)?.pointee ?? null;
+    if (expression.kind === AstKind.PREFIX_OP || expression.kind === AstKind.POSTFIX_OP) return pointeeOf(context, expression.argument);
     if (expression.kind === AstKind.TERNARY) return pointeeOf(context, expression.then) ?? pointeeOf(context, expression.else_);
     const type = context.lowering.inspectExpressionAddress(context, expression)?.type;
 
     return type?.kind === AstKind.POINTER ? type.pointee : null;
 }
 
+/** The address a resolved pointer-valued expression points at. A pointer kept in memory is read from where it is kept; a pointer by value, an array or the address of an object is that address already. */
+export function addressPointedAt(found: ResolvedAddress): string {
+    return found.type?.kind === AstKind.POINTER && !found.byValue ? `(i32.load ${found.addr})` : found.addr;
+}
+
 /** The address a pointer-valued expression holds, as a wasm i32. */
 export function pointerValue(context: FunctionEmissionContext, expression: Expression): string {
-    // the address of an object, a pointer variable, a pointer moved by a number, a cast, an array: the address it resolves to.
+    // the address of an object, a pointer variable or one kept in memory, a pointer moved by a number, a cast, an array: the address it resolves to.
     const found = context.lowering.resolveExpressionAddress(context, expression);
 
     // anything else is a number that is an address: NULL, a choice between two pointers, a pointer stepped as a value.
-    return found?.addr ?? `(i32.wrap_i64 ${context.lowering.emitValue(context, expression)})`;
+    return found ? addressPointedAt(found) : `(i32.wrap_i64 ${context.lowering.emitValue(context, expression)})`;
 }
 
 // a cast to a pointer type, as its operand and the type it points at.

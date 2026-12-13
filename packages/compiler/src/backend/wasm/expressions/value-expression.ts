@@ -257,6 +257,7 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
                 if (local) throw new Error(`cannot use the address of scalar local '${local}' as a value`);
                 const resolvedAddress = context.lowering.resolveExpressionAddress(context, expression.argument);
                 if (!resolvedAddress) throw new Error(`cannot take the address of this expression as a value`);
+                if (resolvedAddress.byValue) throw new Error("cannot take the address of a pointer that has no address; keep the pointer in a struct");
                 return watIr.operation("i64.extend_i32_u", addrIr(resolvedAddress.addr));
             }
             // whatever the class declared wins, for an operand of any shape: `-box`, `-(box)`, `-(*this)`, `-make()`.

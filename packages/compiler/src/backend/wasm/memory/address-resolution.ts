@@ -3,7 +3,7 @@ import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { StructLayout, FieldLayout, FunctionEmissionContext, ResolvedAddress, EMPTY_TEMPLATE_BINDINGS, ResolvedLvalue } from "../types";
 import type { TypeSpec, Expression, StructDecl, Span } from "../../../ast";
 import { addressAtOffset } from "./memory-operations";
-import { isScalarValueSlot, pointeeOf } from "./reference-arguments";
+import { addressPointedAt, isScalarValueSlot, pointeeOf } from "./reference-arguments";
 // lvalue addressing
 export function isStateAccessor(
     expression: Expression,
@@ -137,18 +137,22 @@ function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Ex
             type: { kind: AstKind.POINTER, pointee: { kind: AstKind.NAME, name: "uint8" } },
             size: 4,
             layout: null,
+            byValue: true,
         };
     }
     // roots
     if (expression.kind === AstKind.IDENTIFIER) {
         // a reference/pointer local holds the address of its referent; chain member access through it.
         if (context.refLocals?.has(expression.name)) {
-            const type = context.refLocals.get(expression.name)!;
+            const held = context.refLocals.get(expression.name)!;
+            // a reference to a pointer holds where that pointer is kept; a pointer local holds the address it points at.
+            const type = held.kind === AstKind.REFERENCE ? held.referentType : held;
             return {
                 addr: `(local.get $${expression.name})`,
                 type: type,
                 size: context.programAnalysis.sizeOfType(type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS),
                 layout: context.programAnalysis.layoutOfType(type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS),
+                byValue: held.kind === AstKind.POINTER,
             };
         }
         // an aggregate value-helper / container-method parameter holds the address of its argument; its type may reference template params
@@ -161,6 +165,7 @@ function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Ex
                 size: context.programAnalysis.sizeOfType(type.type, templateBindings),
                 layout: context.programAnalysis.layoutOfType(type.type, templateBindings),
                 readOnly: type.readOnly,
+                byValue: type.type.kind === AstKind.POINTER,
             };
         }
         if (type) return null; // a scalar param has no address; don't let it fall through to the entry-fn names
@@ -229,7 +234,7 @@ function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Ex
             baseAddr = base.addr;
             elemType = base.type.element;
         } else if (base?.type?.kind === AstKind.POINTER) {
-            baseAddr = base.addr;
+            baseAddr = addressPointedAt(base);
             elemType = base.type.pointee;
             readOnly = elemType.kind === AstKind.CONST ? POINTS_AT_CONST : undefined;
         }
@@ -252,8 +257,8 @@ function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Ex
         if (base && bt?.kind === AstKind.POINTER && !pointeeOf(context, expression.right)) {
             const elemSize = context.programAnalysis.sizeOfType(bt.pointee, context.thisBind) || 8;
             const off = `(i32.mul (i32.wrap_i64 ${context.lowering.emitValue(context, expression.right)}) (i32.const ${elemSize}))`;
-            const addr = `(${expression.operator === BinaryOp.ADD ? "i32.add" : "i32.sub"} ${base.addr} ${off})`;
-            return { addr, type: bt, size: base.size, layout: null };
+            const addr = `(${expression.operator === BinaryOp.ADD ? "i32.add" : "i32.sub"} ${addressPointedAt(base)} ${off})`;
+            return { addr, type: bt, size: base.size, layout: null, byValue: true };
         }
     }
     // inside a compiled container method: `this` (the object) and `*this` both address the instance.
@@ -276,7 +281,7 @@ function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Ex
             const templateBindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
             // A cast to T* produces a pointer value at the same wasm32 address; keep the wrapper so `+ n`, subscripting and unary `*` scale by sizeof(T).
             if (ci.type.kind === AstKind.POINTER) {
-                return { addr: address, type: ci.type, size: 4, layout: null };
+                return { addr: addressPointedAt(inner), type: ci.type, size: 4, layout: null, byValue: true };
             }
             const type = stripPtrRefConst(ci.type);
             return {
@@ -289,9 +294,19 @@ function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Ex
         }
     }
     // Address-of preserves an lvalue's existing address.
-    if (expression.kind === AstKind.UNARY_OP && expression.operator === UnaryOp.ADDRESS_OF) return resolveExpressionAddress(context, expression.argument);
+    if (expression.kind === AstKind.UNARY_OP && expression.operator === UnaryOp.ADDRESS_OF) {
+        const named = resolveExpressionAddress(context, expression.argument);
+        // a pointer variable is kept nowhere, so it has no address to give.
+        if (named?.byValue) return null;
+        // the address of a pointer kept in memory is a pointer to that pointer; the address of any other object is told from the object by its type.
+        return named?.type?.kind === AstKind.POINTER ? { addr: named.addr, type: { kind: AstKind.POINTER, pointee: named.type }, size: 4, layout: null, byValue: true } : named;
+    }
     if (expression.kind === AstKind.UNARY_OP && expression.operator === UnaryOp.DEREFERENCE) {
         if (expression.argument.kind === AstKind.THIS) return resolveExpressionAddress(context, expression.argument);
+        // `*&x` is `x`, also for a pointer variable, whose address cannot be taken.
+        let taken: Expression = expression.argument;
+        while (taken.kind === AstKind.PAREN) taken = taken.expression;
+        if (taken.kind === AstKind.UNARY_OP && taken.operator === UnaryOp.ADDRESS_OF) return resolveExpressionAddress(context, taken.argument);
         // *cast<T*>(&X): the deref of a pointer cast is the cast operand's address, retyped to the pointee.
         const ci = castInfo(expression.argument);
         if (ci && ci.type.kind === AstKind.POINTER) {
@@ -300,7 +315,7 @@ function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Ex
                 const templateBindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
                 const type = stripPtrRefConst(ci.type);
                 return {
-                    addr: inner.addr,
+                    addr: addressPointedAt(inner),
                     type: type,
                     size: context.programAnalysis.sizeOfType(type, templateBindings),
                     layout: context.programAnalysis.layoutOfType(type, templateBindings),
@@ -308,15 +323,15 @@ function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Ex
                 };
             }
         }
-        // *ptr: a pointer param/local holds the pointed-to address, so dereferencing yields that address.
+        // *ptr: the object is at the address the pointer points at.
         const pn = resolveExpressionAddress(context, expression.argument);
         const pt = pn?.type ? context.programAnalysis.derefType(pn.type) : null;
-        // `*&x` is `x`; `*p++` has no address of its own, and its value is the address the step read or made.
+        // `*p++` has no address of its own, and its value is the address the step read or made.
         const pointee = pt?.kind === AstKind.POINTER ? pt.pointee : pointeeOf(context, expression.argument);
         if (pointee) {
             const byteSize = context.programAnalysis.sizeOfType(pointee, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS) || 8;
             return {
-                addr: pn?.addr ?? `(i32.wrap_i64 ${context.lowering.emitValue(context, expression.argument)})`,
+                addr: pn ? addressPointedAt(pn) : `(i32.wrap_i64 ${context.lowering.emitValue(context, expression.argument)})`,
                 type: pointee,
                 size: byteSize,
                 layout: context.programAnalysis.layoutOfType(pointee, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS),
@@ -407,7 +422,7 @@ function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Ex
         if (expression.arrow && parent.type?.kind === AstKind.POINTER) {
             const pointee = parent.type.pointee;
             parent = {
-                addr: parent.addr,
+                addr: addressPointedAt(parent),
                 type: pointee,
                 size: context.programAnalysis.sizeOfType(pointee, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS),
                 layout: context.programAnalysis.layoutOfType(pointee, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS),

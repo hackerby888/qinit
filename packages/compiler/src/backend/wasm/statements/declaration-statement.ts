@@ -2,10 +2,10 @@ import { AstKind, ContainerEmissionMode, WatNodeType } from "../../../shared/enu
 import { addrIr } from "../memory/memory-operations";
 import { isUint128 } from "../memory/address-resolution";
 import { refuseLostDefaults } from "../memory/construction";
-import { scalarLocalNamedBy } from "../memory/reference-arguments";
+import { addressPointedAt, scalarLocalNamedBy } from "../memory/reference-arguments";
 import { EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { FunctionEmissionContext } from "../types";
-import type { Expression, FunctionDecl, Statement, VariableDecl } from "../../../ast";
+import type { Expression, FunctionDecl, Statement, TypeSpec, VariableDecl } from "../../../ast";
 import * as watIr from "../wat-ir";
 import { isProxyAliasLocal } from "../qpi-names";
 
@@ -81,15 +81,21 @@ export function emitDeclarationStatement(context: FunctionEmissionContext, state
                     throw new Error(`cannot bind '${variableDeclaration.name}' to a scalar local: '${unaddressable}' has no address; keep it in locals or a struct`);
                 }
                 const node = context.lowering.resolveExpressionAddress(context, variableDeclaration.initializer);
+                if (declared.kind === AstKind.REFERENCE && node?.byValue) throw new Error(`cannot bind '${variableDeclaration.name}' to a pointer that has no address; keep the pointer in a struct`);
                 // Materialize address-yielding initializers that are not plain lvalues.
-                const addr = node?.addr ?? context.lowering.emitAddress(context, variableDeclaration.initializer) ?? (declared.kind === AstKind.POINTER ? `(i32.wrap_i64 ${context.lowering.emitValue(context, variableDeclaration.initializer)})` : null);
+                // a pointer takes the address its initializer points at; a reference takes the address its initializer has.
+                const bound = node && declared.kind === AstKind.POINTER ? addressPointedAt(node) : node?.addr;
+                const addr = bound ?? context.lowering.emitAddress(context, variableDeclaration.initializer) ?? (declared.kind === AstKind.POINTER ? `(i32.wrap_i64 ${context.lowering.emitValue(context, variableDeclaration.initializer)})` : null);
                 if (addr) {
                     if (!context.refLocals) context.refLocals = new Map();
                     // Preserve pointer types for indexing; references bind to their referent type.
-                    const refType = declared.kind === AstKind.POINTER ? declared : (node?.type ?? declared.referentType);
+                    const named = declared.kind === AstKind.POINTER ? declared : (node?.type ?? declared.referentType);
                     // a reference to const keeps the word on its type, as a const local does.
-                    const toConst = declared.kind === AstKind.REFERENCE && declared.referentType.kind === AstKind.CONST && refType.kind !== AstKind.CONST;
-                    context.refLocals.set(variableDeclaration.name, toConst ? { kind: AstKind.CONST, valueType: refType } : refType);
+                    const toConst = declared.kind === AstKind.REFERENCE && declared.referentType.kind === AstKind.CONST && named.kind !== AstKind.CONST;
+                    const refType: TypeSpec = toConst ? { kind: AstKind.CONST, valueType: named } : named;
+                    // a reference to a pointer stays a reference: its local holds where the pointer is kept, not the address the pointer holds.
+                    const toPointer = declared.kind === AstKind.REFERENCE && node?.type?.kind === AstKind.POINTER;
+                    context.refLocals.set(variableDeclaration.name, toPointer ? { kind: AstKind.REFERENCE, referentType: refType } : refType);
                     context.lines.push(`    ${context.lowering.setLocal(context, variableDeclaration.name, addrIr(addr))}`);
                 } else {
                     context.programAnalysis.warn(`unsupported reference initializer for '${variableDeclaration.name}'`, variableDeclaration.initializer.span ?? statement.span);
