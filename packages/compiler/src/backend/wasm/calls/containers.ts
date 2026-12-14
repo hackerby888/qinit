@@ -1,4 +1,4 @@
-import { AssetSelectTypeName, AstKind, ContainerEmissionMode, WatNodeType, type WatValueType } from "../../../shared/enums";
+import { AssetSelectTypeName, AstKind, type Binding, ContainerEmissionMode, WatNodeType, type WatValueType } from "../../../shared/enums";
 import { getFunctionLoweringServices } from "../functions/function-lowering-registry";
 import { emitScalarLoad, addrIr, isSignedScalarType } from "../memory/memory-operations";
 import { constQualifiedTarget, isStateAccessor, rejectMutatingCallOnReadOnly } from "../memory/address-resolution";
@@ -11,7 +11,7 @@ import * as watIr from "../wat-ir";
 import { chooseMethod } from "./overload-ranking";
 import { deducedArgumentType, methodReturnType } from "../expressions/conversions";
 import { parsedAggregateLayout } from "./qpi";
-import { aheadOfExpression, callThenWriteBacks, declaredConst, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
+import { aheadOfExpression, bindingOf, callThenWriteBacks, declaredConst, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
 // Compiling instantiated container methods from the real qpi.h bodies: references and aggregates pass by address (i32), scalars by value (i64).
 export function classifyMethodParam(
     programAnalysis: ProgramAnalysis,
@@ -54,7 +54,8 @@ export function compileContainerMethod(
     },
     methodName: string,
     methodArgumentCount?: number,
-    resolveMethodArgumentTypes?: () => Array<TypeSpec | null>,
+    // what picks one of several bodies: the type of each argument, how each stands to be bound, and whether the object is const.
+    given?: { types: () => Array<TypeSpec | null>; bindings: () => Binding[]; constObject?: boolean },
     explicitTemplateArgs: TypeSpec[] = [],
 ): CompiledMethod | null {
     const explicitTemplateKey = explicitTemplateArgs.map((argument) => programAnalysis.typeKeyOf(argument)).join(",");
@@ -64,11 +65,11 @@ export function compileContainerMethod(
     const cachedTemplateMethod = programAnalysis.compiledMethods.get(baseCacheKey);
     if (cachedTemplateMethod) return cachedTemplateMethod;
     // Specialization-aware: body + bindings come from matched template instance (primary or partial specialization)
-    const choose = resolveMethodArgumentTypes && ((candidates: ResolvedSourceMethod[]) => chooseMethod(programAnalysis, `${type.name}::${methodName}`, candidates, resolveMethodArgumentTypes(), explicitTemplateArgs));
+    const choose = given && ((candidates: ResolvedSourceMethod[]) => chooseMethod(programAnalysis, `${type.name}::${methodName}`, candidates, given.types(), explicitTemplateArgs, given.bindings(), given.constObject));
     const resolvedMethod = programAnalysis.resolveSourceMethodDefinition(type.name, type.callArguments, methodName, methodArgumentCount, choose);
     if (!resolvedMethod || !resolvedMethod.definition.body) return null;
     const definition = resolvedMethod.definition;
-    const resolvedMethodArgumentTypes = resolvedMethod.requiresMethodTemplateInference ? (resolveMethodArgumentTypes?.() ?? []) : [];
+    const resolvedMethodArgumentTypes = resolvedMethod.requiresMethodTemplateInference ? (given?.types() ?? []) : [];
     const methodTemplateTypeKey = resolvedMethod.requiresMethodTemplateInference
         ? resolvedMethodArgumentTypes.map((argumentType) => (argumentType ? programAnalysis.typeKeyOf(argumentType) : "?")).join(",")
         : "";
@@ -274,15 +275,15 @@ export function callCompiled(
     callArguments: Expression[],
     explicitTemplateArgs: TypeSpec[] = [],
     accepts?: (compiled: CompiledMethod) => boolean,
+    constObject?: boolean,
 ): {
     call: string;
     cm: CompiledMethod;
     retDest?: string;
     readsBack?: boolean;
 } | null {
-    const methodArgTypes = () => callArguments.map((argument) => deduceMethodArgumentType(context, argument));
     const bind = context.programAnalysis.bindContainer(type.name, type.callArguments);
-    const cm = compileContainerMethod(context.programAnalysis, type, method, callArguments.length, methodArgTypes, explicitTemplateArgs);
+    const cm = compileContainerMethod(context.programAnalysis, type, method, callArguments.length, { types: () => callArguments.map((argument) => deduceMethodArgumentType(context, argument)), bindings: () => callArguments.map((argument) => bindingOf(context, argument)), constObject }, explicitTemplateArgs);
     if (!cm) return null;
     // a caller that cannot use this method says so before the arguments are lowered: lowering them emits their effects.
     if (accepts && !accepts(cm)) return null;
@@ -348,7 +349,7 @@ export function emitTemplateContainerCall(
         type = { kind: AstKind.TEMPLATE_INSTANCE, name: type.name, callArguments: [] };
     }
     if (type.kind !== AstKind.TEMPLATE_INSTANCE) return null;
-    const compiled = callCompiled(context, type, expression.callee.member, node.addr, expression.callArguments, expression.templateArguments ?? []);
+    const compiled = callCompiled(context, type, expression.callee.member, node.addr, expression.callArguments, expression.templateArguments ?? [], undefined, !!node.readOnly);
     if (!compiled) return null;
     rejectMutatingCallOnReadOnly(context, node, compiled.cm, `${type.name}::${expression.callee.member}`, expression.span);
     if (valueWanted) {
@@ -409,7 +410,7 @@ export function emitContainerCall(
     const map = node.addr;
     const member = expression.callee.member;
     // Route every captured instance method through source-backed instantiation.
-    const compiled = callCompiled(context, node.type, member, map, expression.callArguments);
+    const compiled = callCompiled(context, node.type, member, map, expression.callArguments, [], undefined, !!node.readOnly);
     if (!compiled) return null;
     rejectMutatingCallOnReadOnly(context, node, compiled.cm, `${node.type.name}::${member}`, expression.span);
     if (valueWanted) {

@@ -1,11 +1,11 @@
-import { AstKind, UnaryOp, UnsupportedFeature, WatNodeType } from "../../../shared/enums";
+import { AstKind, Binding, UnaryOp, UnsupportedFeature, WatNodeType } from "../../../shared/enums";
 import type { Expression, FunctionDecl, FunctionTemplateDecl, StructDecl, TypeSpec } from "../../../ast";
 import * as watIr from "../wat-ir";
 import { EMPTY_TEMPLATE_BINDINGS, type CompiledHelperMetadata, type FunctionEmissionContext } from "../types";
 import type { ProgramAnalysis } from "../../../semantics/program-analysis";
 import type { ResolvedSourceMethod, TemplateBindings } from "../../../semantics/types";
 import { addrIr, isSignedScalarType, lowerScalarLoad, narrowCastIr } from "../memory/memory-operations";
-import { aheadOfExpression, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
+import { aheadOfExpression, bindingOf, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
 import { compileLibraryFunction } from "../calls/library-function-compiler";
 import { helperCallOps } from "../calls/library-call";
 import { rankOverloads } from "../calls/overload-ranking";
@@ -284,7 +284,7 @@ function callOperator(
     const owner: TypeSpec & {
         kind: AstKind.TEMPLATE_INSTANCE;
     } = ownerType.kind === AstKind.TEMPLATE_INSTANCE ? ownerType : { kind: AstKind.TEMPLATE_INSTANCE, name: ownerType.name, callArguments: [] };
-    const compiled = context.lowering.callCompiled(context, owner, operatorName, selfAddress, operands);
+    const compiled = context.lowering.callCompiled(context, owner, operatorName, selfAddress, operands, [], undefined, bindingOf(context, self) === Binding.CONST);
 
     if (!compiled) {
         return null;
@@ -448,7 +448,7 @@ function freeOperatorDeclaration(context: FunctionEmissionContext, operatorName:
 
     if (accepted.length < 2) return accepted[0] ?? null;
 
-    const ranked = rankOverloads(programAnalysis, accepted.map((found) => ({ found, params: found.declaration.params })), operands.map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+    const ranked = rankOverloads(programAnalysis, accepted.map((found) => ({ found, params: found.declaration.params })), operands.map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, operands.map((operand) => bindingOf(context, operand)));
 
     if (!ranked) return null;
     if (ranked.tied) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, operands[0].span, operatorName);
@@ -474,12 +474,13 @@ function chosenOperator(context: FunctionEmissionContext, operatorName: string, 
 
     if (!owner || !free) return { owner, free: owner ? null : free };
 
-    // a member takes its object as one more operand, of its own class.
+    // a member takes its object as one more operand, of its own class: by a reference that can write, a const member by one to const.
+    const selfReference = (of: TypeSpec, isConst: boolean): TypeSpec => ({ kind: AstKind.REFERENCE, referentType: isConst ? { kind: AstKind.CONST, valueType: of } : of });
     const members = bodies.map((method) => ({
         free: false,
-        params: [{ type: owner as TypeSpec }, ...(method.definition.functionParameters ?? []).map((parameter) => ({ type: programAnalysis.substInBindings(programAnalysis.derefType(parameter.type), method.ownerBindings), defaultValue: parameter.defaultValue }))],
+        params: [{ type: owner as TypeSpec, declared: selfReference(owner, !!method.definition.isConst) }, ...(method.definition.functionParameters ?? []).map((parameter) => ({ type: programAnalysis.substInBindings(programAnalysis.derefType(parameter.type), method.ownerBindings), declared: parameter.type, defaultValue: parameter.defaultValue }))],
     }));
-    const ranked = rankOverloads(programAnalysis, [{ free: true, params: free.declaration.params }, ...members], operands.map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+    const ranked = rankOverloads(programAnalysis, [{ free: true, params: free.declaration.params }, ...members], operands.map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, operands.map((operand) => bindingOf(context, operand)));
 
     // a tie stays with the member, as before; clang refuses that contract.
     return ranked && !ranked.tied && ranked.candidate.free ? { owner: null, free } : { owner, free: null };
@@ -492,7 +493,7 @@ function chosenResultType(context: FunctionEmissionContext, operatorName: string
     if (free) return context.programAnalysis.derefType(free.declaration.returnType);
     if (!owner) return null;
 
-    return methodReturnType(context.programAnalysis, owner, operatorName, operands.length - 1, { types: () => operands.slice(1).map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), explicit: [] });
+    return methodReturnType(context.programAnalysis, owner, operatorName, operands.length - 1, { types: () => operands.slice(1).map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), explicit: [], bindings: () => operands.slice(1).map((operand) => bindingOf(context, operand)), constObject: () => bindingOf(context, operands[0]) === Binding.CONST });
 }
 
 /** The type an expression has when an operator a class declares takes it; null when the built-in operator applies. Emits nothing. */

@@ -45,6 +45,7 @@ export function compileLibraryFunction(
             wasmType,
             isAddr,
             type: programAnalysis.derefType(parameter.type),
+            declared: parameter.type,
             byValAgg,
             readOnlyRef,
             readOnly: declaredConst(parameter.name, parameter.type),

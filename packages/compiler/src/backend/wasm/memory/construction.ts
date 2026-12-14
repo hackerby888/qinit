@@ -39,7 +39,7 @@ export function resolveContainerElem(
     });
     // only a method that yields an address answers here; asking any other must not lower its arguments, which would run their effects a second time.
     const yieldsAddress = (method: { retKind: WatNodeType; retAgg?: number }) => method.retKind === WatNodeType.I32 || !!method.retAgg;
-    const compiled = context.lowering.callCompiled(context, ctype, member, node.addr, expression.callArguments, [], yieldsAddress);
+    const compiled = context.lowering.callCompiled(context, ctype, member, node.addr, expression.callArguments, [], yieldsAddress, !!node.readOnly);
     if (!compiled) return null;
     rejectMutatingCallOnReadOnly(context, node, compiled.cm, `${ctype.name}::${member}`, expression.span);
     if (!compiled?.cm.retType) {

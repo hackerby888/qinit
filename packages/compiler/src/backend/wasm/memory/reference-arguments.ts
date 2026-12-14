@@ -1,6 +1,6 @@
 // a scalar in a wasm local has no address, so a `T&` or `T*` parameter gets a scratch slot: copied in at the call and read back after it at the local's own width.
 // shared here so every call path applies the same rule.
-import { AstKind, CAST_TEMPLATE_NAMES, UnaryOp, WatNodeType } from "../../../shared/enums";
+import { AstKind, Binding, CAST_TEMPLATE_NAMES, UnaryOp, WatNodeType } from "../../../shared/enums";
 import type { Expression, TypeSpec } from "../../../ast";
 import { SCALAR_SIZE } from "../abi/tables";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS, ResolvedAddress } from "../types";
@@ -37,6 +37,27 @@ export function pointeeOf(context: FunctionEmissionContext, expression: Expressi
     const type = context.lowering.inspectExpressionAddress(context, expression)?.type;
 
     return type?.kind === AstKind.POINTER ? type.pointee : null;
+}
+
+/** How the expression given as an argument stands to be bound. Emits nothing. */
+export function bindingOf(context: FunctionEmissionContext, expression: Expression): Binding {
+    if (expression.kind === AstKind.PAREN) return bindingOf(context, expression.expression);
+
+    if (expression.kind === AstKind.TERNARY) {
+        const [first, second] = [bindingOf(context, expression.then), bindingOf(context, expression.else_)];
+
+        // of two unlike arms a const one makes the choice const; an object beside a value is a value.
+        return first === second ? first : first === Binding.CONST || second === Binding.CONST ? Binding.CONST : Binding.VALUE;
+    }
+
+    if (expression.kind === AstKind.IDENTIFIER && isScalarValueSlot(context, expression.name)) {
+        return context.localVars.get(expression.name)?.type?.kind === AstKind.CONST || context.params?.get(expression.name)?.readOnly ? Binding.CONST : Binding.OBJECT;
+    }
+
+    const named = expression.kind === AstKind.IDENTIFIER || expression.kind === AstKind.MEMBER_ACCESS || expression.kind === AstKind.SUBSCRIPT || (expression.kind === AstKind.UNARY_OP && expression.operator === UnaryOp.DEREFERENCE) || context.lowering.callNamesObject(context, expression);
+    const found = named ? context.lowering.inspectExpressionAddress(context, expression) : null;
+
+    return !found ? Binding.VALUE : found.readOnly ? Binding.CONST : Binding.OBJECT;
 }
 
 /** The address a resolved pointer-valued expression points at. A pointer kept in memory is read from where it is kept; a pointer by value, an array or the address of an object is that address already. */

@@ -6,7 +6,7 @@ import { rejectMutatingCallOnReadOnly } from "../memory/address-resolution";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression } from "../../../ast";
 import * as watIr from "../wat-ir";
-import { aheadOfExpression, callThenWriteBacks, constReferenceTarget, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
+import { aheadOfExpression, bindingOf, callThenWriteBacks, constReferenceTarget, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
 export function emitThisCall(
     context: FunctionEmissionContext,
     expression: Expression & {
@@ -70,8 +70,7 @@ export function emitThisCall(
     // Compile sibling calls against this container instance.
     const methodNameOnly = methodName.startsWith(`${context.thisType.name}::`) ? methodName.slice(context.thisType.name.length + 2) : methodName;
     const ownerName = context.thisType.name;
-    const argumentTypes = () => expression.callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument));
-    const cm = compileContainerMethod(context.programAnalysis, context.thisType, methodNameOnly, expression.callArguments.length, argumentTypes);
+    const cm = compileContainerMethod(context.programAnalysis, context.thisType, methodNameOnly, expression.callArguments.length, { types: () => expression.callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument)), bindings: () => expression.callArguments.map((argument) => bindingOf(context, argument)), constObject: !!context.thisReadOnly });
     if (!cm) return null;
     rejectMutatingCallOnReadOnly(context, { readOnly: context.thisReadOnly }, cm, `${ownerName}::${methodNameOnly}`, expression.span);
     const spills: ReferenceSpills = new Map();

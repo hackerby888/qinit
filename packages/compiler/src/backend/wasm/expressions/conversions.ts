@@ -1,10 +1,11 @@
-import { AstKind, BinaryOp, PlatformPrimitiveKind, PrimitiveResultChannel, UnaryOp } from "../../../shared/enums";
+import { AstKind, BinaryOp, Binding, PlatformPrimitiveKind, PrimitiveResultChannel, UnaryOp } from "../../../shared/enums";
 import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { resolvedScalarName, unqualifiedLookupKeys } from "../../../semantics/declaration-index";
 import type { ResolvedSourceMethod, TemplateBindings } from "../../../semantics/types";
 import { SCALAR_SIZE, MATH_INTRINSIC_NAMES } from "../abi/tables";
 import { describeShape } from "../calls/call-shape";
 import { chooseMethod } from "../calls/overload-ranking";
+import { bindingOf } from "../memory/reference-arguments";
 import { platformPrimitive } from "../calls/platform-primitives";
 import { subscriptCall } from "../memory/address-resolution";
 import { EMPTY_TEMPLATE_BINDINGS } from "../types";
@@ -48,9 +49,20 @@ export function memberCallReturnType(context: FunctionEmissionContext, expressio
 interface CallArguments {
     types: () => Array<TypeSpec | null>;
     explicit: TypeSpec[];
+    // how each argument stands to be bound, and whether the object the method is called on is const.
+    bindings: () => Binding[];
+    constObject: () => boolean;
 }
 function argumentsOf(context: FunctionEmissionContext, expression: Expression & { kind: AstKind.CALL | AstKind.TEMPLATE_CALL }): CallArguments {
-    return { types: () => expression.callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument)), explicit: expression.kind === AstKind.TEMPLATE_CALL ? expression.templateArguments : [] };
+    const callee = expression.callee;
+
+    return {
+        types: () => expression.callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument)),
+        explicit: expression.kind === AstKind.TEMPLATE_CALL ? expression.templateArguments : [],
+        bindings: () => expression.callArguments.map((argument) => bindingOf(context, argument)),
+        // a call by a bare name in a method is a call on `this`.
+        constObject: () => (callee.kind === AstKind.MEMBER_ACCESS ? bindingOf(context, callee.object) === Binding.CONST : !!context.thisReadOnly),
+    };
 }
 // the class a method call lands on, and that method's definition when the source has one.
 function methodDefinition(
@@ -89,7 +101,7 @@ function methodDefinition(
     // asked with no arguments to rank by, bodies that return different types give no one answer.
     let split = false;
     const choose = (candidates: ResolvedSourceMethod[]) => {
-        if (given) return chooseMethod(programAnalysis, `${owner}::${method}`, candidates, given.types(), given.explicit);
+        if (given) return chooseMethod(programAnalysis, `${owner}::${method}`, candidates, given.types(), given.explicit, given.bindings(), given.constObject());
         split = new Set(candidates.map((candidate) => programAnalysis.typeKey(programAnalysis.derefType(candidate.definition.returnType)))).size > 1;
         return candidates[0];
     };

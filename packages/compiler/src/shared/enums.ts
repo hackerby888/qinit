@@ -442,6 +442,13 @@ export enum BareNamePolicy {
     SKIP = "skip",
 }
 
+/** How an argument stands to be bound by a reference: an object that can be written, one that is const, or a value with no object behind it. */
+export enum Binding {
+    OBJECT = "object",
+    CONST = "const",
+    VALUE = "value",
+}
+
 /** A C++ construct the TypeScript compiler does not fully implement. Grep a member to find every site that reports it; that set is the work list. */
 export enum UnsupportedFeature {
     NATIVE_C_SCALAR = "native_c_scalar",

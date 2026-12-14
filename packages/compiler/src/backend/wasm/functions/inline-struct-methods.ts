@@ -7,17 +7,17 @@ import type { TypeSpec, Expression, Statement, FunctionDecl, StructDecl } from "
 import { addrIr } from "../memory/memory-operations";
 import * as watIr from "../wat-ir";
 import { constQualifiedTarget, rejectMutatingCallOnReadOnly } from "../memory/address-resolution";
-import { declaredConst, type ReferenceSpills } from "../memory/reference-arguments";
+import { bindingOf, declaredConst, type ReferenceSpills } from "../memory/reference-arguments";
 function returnsAddress(type: TypeSpec): boolean {
     return type.kind === AstKind.REFERENCE || type.kind === AstKind.POINTER || (type.kind === AstKind.CONST && returnsAddress(type.valueType));
 }
 // the body of a struct's method a call runs: of several of one name, the one every argument picks, as helpers are told apart.
-function calledBody(context: FunctionEmissionContext, struct: StructDecl | null | undefined, method: string, expression: Expression & { kind: AstKind.CALL }): FunctionDecl | undefined {
+function calledBody(context: FunctionEmissionContext, struct: StructDecl | null | undefined, method: string, expression: Expression & { kind: AstKind.CALL }, constObject: boolean): FunctionDecl | undefined {
     const bodies = (struct?.members ?? []).filter((member): member is FunctionDecl => member.kind === AstKind.FUNCTION && member.name === method && !!member.body);
-    // bodies that all hand back a value are not this path's: the value call ranks them.
-    if (bodies.length < 2 || !bodies.some((member) => returnsAddress(member.returnType))) return bodies[0];
+    // bodies that all hand back a value are not this path's: the value call ranks them, and this one only names a body the object can call.
+    if (bodies.length < 2 || !bodies.some((member) => returnsAddress(member.returnType))) return bodies.find((member) => !constObject || member.isConst || member.isStatic) ?? bodies[0];
     const argumentTypes = expression.callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument));
-    const ranked = rankOverloads(context.programAnalysis, bodies.map((member) => ({ member, params: member.params })), argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+    const ranked = rankOverloads(context.programAnalysis, bodies.map((member) => ({ member, params: member.params, constMethod: member.isStatic ? undefined : !!member.isConst })), argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, expression.callArguments.map((argument) => bindingOf(context, argument)), constObject);
     if (!ranked) throw new Error(`no overload of '${struct!.name}::${method}' takes these arguments`);
     if (ranked.tied) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, expression.span, `${struct!.name}::${method}`);
     return ranked.candidate.member;
@@ -35,7 +35,7 @@ export function tryInlineStructMethod(
     if (!objNode || !objNode.layout || !objNode.type) return null;
     const struct = context.programAnalysis.structOf(objNode.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
     if (!struct) return null;
-    const fn = calledBody(context, struct, method, expression);
+    const fn = calledBody(context, struct, method, expression, !!objNode.readOnly);
     if (!fn) return null;
     rejectMutatingCallOnReadOnly(context, objNode, fn, `${struct.name}::${method}`, expression.span);
     // Keep scalar-returning methods on the normal value-call path.
@@ -59,7 +59,7 @@ export function inlineMethodInfo(
     if (object.type.kind === AstKind.TEMPLATE_INSTANCE) return null;
     const struct = context.programAnalysis.structOf(object.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
     const method = expression.callee.member;
-    const fn = calledBody(context, struct, method, expression);
+    const fn = calledBody(context, struct, method, expression, !!object.readOnly);
     return fn ? { object, fn } : null;
 }
 export function renameInlineLocals(body: Statement, suffix: string): Statement {

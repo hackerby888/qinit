@@ -8,7 +8,7 @@ import { describeShape } from "./call-shape";
 import { compileLibraryFunction } from "./library-function-compiler";
 import { rankOverloads, type OverloadFit } from "./overload-ranking";
 import { unsupportedError } from "../../../semantics/unsupported";
-import { aheadOfExpression, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
+import { aheadOfExpression, bindingOf, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
 // Build the args for a helper call (scalar args by value, reference/aggregate args by address).
 export function helperCallOps(
     context: FunctionEmissionContext,
@@ -56,7 +56,7 @@ export function emitAggHelperCall(
 // the overload of a set that best takes a call, mirroring C++ overload resolution over the types this compiler can name; null when none can take it.
 export function rankHelperOverloads(context: FunctionEmissionContext, set: CompiledHelperMetadata[], callArguments: Expression[]): (OverloadFit & { info: CompiledHelperMetadata; tied: boolean }) | null {
     const argumentTypes = callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument));
-    const ranked = rankOverloads(context.programAnalysis, set, argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+    const ranked = rankOverloads(context.programAnalysis, set, argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, callArguments.map((argument) => bindingOf(context, argument)));
     return ranked && { ...ranked, info: ranked.candidate };
 }
 // two overloads that take a call equally well are not told apart by declaration order: the call is refused, as naming it is all a caller can add.
@@ -150,7 +150,7 @@ export function lookupHelper(
         if (statics.length > 1) {
             // several static methods of one name are told apart as helpers are: by every argument.
             const argumentTypes = expression.callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument));
-            const ranked = rankOverloads(context.programAnalysis, statics.map((member) => ({ member, params: member.params })), argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+            const ranked = rankOverloads(context.programAnalysis, statics.map((member) => ({ member, params: member.params })), argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, expression.callArguments.map((argument) => bindingOf(context, argument)));
             if (!ranked) throw new Error(`no overload of '${name}' takes these arguments`);
             if (ranked.tied) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, expression.span, name);
             fn = ranked.candidate.member;

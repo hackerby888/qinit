@@ -96,6 +96,7 @@ export interface CompiledHelperMetadata {
         wasmType: WatValueType;
         isAddr: boolean;
         type: TypeSpec;
+        declared?: TypeSpec; // the type as written, which says whether a reference binds the argument and whether it can write
         byValAgg?: boolean;
         readOnlyRef?: boolean; // a `const T&` scalar kept as an address: the argument is named when it can be, copied otherwise
         readOnly?: string; // why the parameter's object is const, when it is declared so

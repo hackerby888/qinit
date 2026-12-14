@@ -96,6 +96,7 @@ function registerHelperFunction(programAnalysis: ProgramAnalysis, declaration: F
             wasmType,
             isAddr: isAddress,
             type: programAnalysis.derefType(parameter.type),
+            declared: parameter.type,
             byValAgg: isByValueAggregate,
             readOnlyRef,
             readOnly: declaredConst(parameter.name, parameter.type),
