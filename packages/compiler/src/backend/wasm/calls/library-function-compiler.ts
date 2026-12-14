@@ -1,5 +1,5 @@
 import { AstKind, WatNodeType, type WatValueType } from "../../../shared/enums";
-import { declaredConst, writesThroughAParameter } from "../memory/reference-arguments";
+import { declaredConst, takenAs, writesThroughAParameter } from "../memory/reference-arguments";
 import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { firstInfidelitySince } from "../../../semantics/analysis-diagnostics";
 import { emitHelperFunction } from "../functions/function-emitter";
@@ -33,7 +33,8 @@ export function compileLibraryFunction(
     const keepsConstAddresses = writesThroughAParameter(fn.params);
     const params = fn.params.map((parameter) => {
         // Pass mutable scalar references by address for write-back.
-        const isConstRef = parameter.type.kind === AstKind.REFERENCE && parameter.type.referentType?.kind === AstKind.CONST;
+        const taken = takenAs(programAnalysis, parameter.type);
+        const isConstRef = taken.kind !== AstKind.REFERENCE && parameter.type.kind === AstKind.REFERENCE && parameter.type.referentType?.kind === AstKind.CONST;
         const isPtrRef = (parameter.type.kind === AstKind.REFERENCE && !isConstRef) || parameter.type.kind === AstKind.POINTER;
         const aggregate = programAnalysis.isAggregateType(parameter.type);
         const readOnlyRef = isConstRef && !aggregate && keepsConstAddresses;
@@ -44,7 +45,7 @@ export function compileLibraryFunction(
             name: parameter.name,
             wasmType,
             isAddr,
-            type: programAnalysis.derefType(parameter.type),
+            type: taken,
             declared: parameter.type,
             byValAgg,
             readOnlyRef,
@@ -238,9 +239,9 @@ export function compileLibraryFunctionInstance(
     if (cached) return cached;
     const keepsConstAddresses = writesThroughAParameter(def.functionParameters ?? []);
     const params = (def.functionParameters ?? []).map((parameter) => {
-        const concrete = programAnalysis.substInBindings(programAnalysis.derefType(parameter.type), bind);
+        const concrete = programAnalysis.substInBindings(takenAs(programAnalysis, parameter.type), bind);
         const aggregate = programAnalysis.isAggregateType(concrete);
-        const constScalarRef = parameter.type.kind === AstKind.REFERENCE && parameter.type.referentType.kind === AstKind.CONST && !aggregate;
+        const constScalarRef = concrete.kind !== AstKind.REFERENCE && parameter.type.kind === AstKind.REFERENCE && parameter.type.referentType.kind === AstKind.CONST && !aggregate;
         const readOnlyRef = constScalarRef && keepsConstAddresses;
         const isPtrRef = parameter.type.kind === AstKind.POINTER || (parameter.type.kind === AstKind.REFERENCE && !constScalarRef);
         const isAddr = isPtrRef || aggregate || readOnlyRef;

@@ -110,7 +110,7 @@ export function emitInlineStructMethod(
         while (context.localVars.has(slot) || context.params?.has(slot));
         context.localVars.set(slot, { wasmType: cls.wasmType });
         const argument = callArguments[parameterIndex] ?? parameter.defaultValue;
-        const paramType = context.programAnalysis.substInBindings(context.programAnalysis.derefType(parameter.type), bind);
+        const paramType = cls.concreteType;
         if (argument) {
             const size = context.programAnalysis.sizeOfType(paramType, bind);
             const value = takenByValue(cls)

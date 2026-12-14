@@ -2,6 +2,7 @@
 // shared here so every call path applies the same rule.
 import { AstKind, Binding, CAST_TEMPLATE_NAMES, UnaryOp, WatNodeType } from "../../../shared/enums";
 import type { Expression, TypeSpec } from "../../../ast";
+import type { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { SCALAR_SIZE } from "../abi/tables";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS, ResolvedAddress } from "../types";
 import * as watIr from "../wat-ir";
@@ -149,7 +150,7 @@ export function scalarLocalNamedBy(context: FunctionEmissionContext, expression:
 
 // a helper reads a `const T&` scalar as a value, which is a snapshot; one that can also write through a reference or pointer may be handed the same object twice, so there it keeps the address.
 export function writesThroughAParameter(parameters: readonly { type: TypeSpec }[]): boolean {
-    return parameters.some((parameter) => parameter.type.kind === AstKind.POINTER || (parameter.type.kind === AstKind.REFERENCE && parameter.type.referentType.kind !== AstKind.CONST));
+    return parameters.some((parameter) => parameter.type.kind === AstKind.POINTER || (parameter.type.kind === AstKind.REFERENCE && (parameter.type.referentType.kind !== AstKind.CONST || parameter.type.referentType.valueType.kind === AstKind.POINTER)));
 }
 
 /** Why an object declared with this type is const, when it is: const itself, or a reference to const. */
@@ -243,6 +244,44 @@ export function spillForMutableReference(context: FunctionEmissionContext, argum
 
     spills.set(source.name, spill);
     return spill.addr;
+}
+
+/** The type a parameter is taken as: what a reference names. A reference to a pointer stays a reference, since such a parameter holds where the pointer is kept. */
+export function takenAs(programAnalysis: ProgramAnalysis, declared: TypeSpec): TypeSpec {
+    const referent = programAnalysis.derefType(declared);
+
+    return declared.kind === AstKind.REFERENCE && referent.kind === AstKind.POINTER ? { kind: AstKind.REFERENCE, referentType: referent } : referent;
+}
+
+/** Where the pointer an argument names is kept, for a parameter that takes the pointer by reference. */
+export function pointerKeptAt(context: FunctionEmissionContext, argument: Expression, spills: ReferenceSpills | undefined): string {
+    const variable = pointerVariable(context, argument);
+
+    // a pointer variable is kept nowhere: a slot holds it for the call and it is read back after. One slot per variable, since two references to it name one pointer.
+    if (variable) {
+        if (!spills) throw new Error(`the pointer '${variable.name}' is passed by reference on a call path that cannot read it back`);
+
+        const known = spills.get(variable.name);
+        if (known) return known.addr;
+
+        const slot = context.lowering.allocateScratchSlotNode(context, 4);
+        const spill = {
+            addr: watIr.serializeWatNode(slot),
+            storeIn: watIr.serializeWatNode(watIr.rawStore("i32.store", null, slot, watIr.rawWatNode(pointerValue(context, argument), WatNodeType.I32))),
+            writeBack: context.lowering.setLocal(context, variable.name, watIr.rawLoad("i32.load", null, slot)),
+        };
+
+        spills.set(variable.name, spill);
+        return spill.addr;
+    }
+
+    const found = context.lowering.resolveExpressionAddress(context, argument);
+    if (found?.type?.kind === AstKind.POINTER && !found.byValue) return found.addr;
+
+    // a pointer that is a value (`&x`, `p + 1`, NULL) binds to a reference to a const pointer: a slot holds it for the call.
+    const slot = context.lowering.allocateScratchSlotNode(context, 4);
+    context.lines.push(`    ${watIr.serializeWatNode(watIr.rawStore("i32.store", null, slot, watIr.rawWatNode(pointerValue(context, argument), WatNodeType.I32)))}`);
+    return watIr.serializeWatNode(slot);
 }
 
 // one expression, so it runs where the caller places it and nowhere when the caller only asked for a type.

@@ -11,7 +11,7 @@ import * as watIr from "../wat-ir";
 import { chooseMethod } from "./overload-ranking";
 import { deducedArgumentType, methodReturnType } from "../expressions/conversions";
 import { parsedAggregateLayout } from "./qpi";
-import { aheadOfExpression, bindingOf, callThenWriteBacks, declaredConst, spillForMutableReference, type ReferenceSpills } from "../memory/reference-arguments";
+import { aheadOfExpression, bindingOf, callThenWriteBacks, declaredConst, spillForMutableReference, takenAs, type ReferenceSpills } from "../memory/reference-arguments";
 // Compiling instantiated container methods from the real qpi.h bodies: references and aggregates pass by address (i32), scalars by value (i64).
 export function classifyMethodParam(
     programAnalysis: ProgramAnalysis,
@@ -29,8 +29,7 @@ export function classifyMethodParam(
     const type = parameter.type;
     const isPtrOrRef = type.kind === AstKind.REFERENCE || type.kind === AstKind.POINTER;
     const readOnlyRef = type.kind === AstKind.REFERENCE && type.referentType.kind === AstKind.CONST;
-    const deref = programAnalysis.derefType(type);
-    const concrete = programAnalysis.substInBindings(deref, bind);
+    const concrete = programAnalysis.substInBindings(takenAs(programAnalysis, type), bind);
     const isAddr = isPtrOrRef || programAnalysis.isAggregateType(concrete);
     return {
         name: parameter.name,

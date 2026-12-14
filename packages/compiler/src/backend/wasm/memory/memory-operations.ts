@@ -5,7 +5,7 @@ import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression } from "../../../ast";
 import * as watIr from "../wat-ir";
-import { addressPointedAt, spillForMutableReference, type ReferenceSpills, constReferenceTarget } from "./reference-arguments";
+import { addressPointedAt, spillForMutableReference, type ReferenceSpills, constReferenceTarget, pointerKeptAt } from "./reference-arguments";
 // True if a type is an aggregate (id/m256i/struct/array) that lives in memory rather than an i64.
 export function isAggregate(context: FunctionEmissionContext, type: TypeSpec | null, size: number): boolean {
     if (!type) return size > 8;
@@ -98,6 +98,7 @@ export function inPlaceArguments(context: FunctionEmissionContext, expression: E
 // Address of an argument: use an existing lvalue directly, or materialize a temporary matching the declaration's concrete parameter type.
 export function argAddr(context: FunctionEmissionContext, expression: Expression, size: number, type?: TypeSpec, copyConstScalar = false, spills?: ReferenceSpills): string {
     if (type && context.programAnalysis.isAggregateType(type)) return classArgumentAddress(context, expression, size, type);
+    if (type?.kind === AstKind.REFERENCE) return pointerKeptAt(context, expression, spills);
     // a mutable reference to a scalar local is asked first: emitAddress would answer with a member of the same name, and a plain copy would lose the callee's write.
     if (type && !copyConstScalar) {
         const spilled = spillForMutableReference(context, expression, spills ?? new Map());

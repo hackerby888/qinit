@@ -1,5 +1,5 @@
 import { AstKind, WatNodeType, type WatValueType } from "../../../shared/enums";
-import { declaredConst, writesThroughAParameter } from "../memory/reference-arguments";
+import { declaredConst, takenAs, writesThroughAParameter } from "../memory/reference-arguments";
 import type { ProgramAnalysis } from "../../../semantics/program-analysis";
 import type { FunctionDecl, StructDecl } from "../../../ast";
 import type { CompiledHelperMetadata } from "../types";
@@ -83,7 +83,9 @@ function registerPrivateFunction(programAnalysis: ProgramAnalysis, declaration: 
 function registerHelperFunction(programAnalysis: ProgramAnalysis, declaration: FunctionDecl): CompiledHelperMetadata {
     const keepsConstAddresses = writesThroughAParameter(declaration.params);
     const parameters = declaration.params.map((parameter) => {
-        const isConstReference = parameter.type.kind === AstKind.REFERENCE && parameter.type.referentType?.kind === AstKind.CONST;
+        const taken = takenAs(programAnalysis, parameter.type);
+        // a reference to a const pointer is taken as one to a pointer: by where the pointer is kept.
+        const isConstReference = taken.kind !== AstKind.REFERENCE && parameter.type.kind === AstKind.REFERENCE && parameter.type.referentType?.kind === AstKind.CONST;
         const isPointerOrMutableReference = (parameter.type.kind === AstKind.REFERENCE && !isConstReference) || parameter.type.kind === AstKind.POINTER;
         const isAggregate = programAnalysis.isAggregateType(parameter.type);
         const readOnlyRef = isConstReference && !isAggregate && keepsConstAddresses;
@@ -95,7 +97,7 @@ function registerHelperFunction(programAnalysis: ProgramAnalysis, declaration: F
             name: parameter.name,
             wasmType,
             isAddr: isAddress,
-            type: programAnalysis.derefType(parameter.type),
+            type: taken,
             declared: parameter.type,
             byValAgg: isByValueAggregate,
             readOnlyRef,

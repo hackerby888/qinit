@@ -159,11 +159,13 @@ function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Ex
         const type = context.params?.get(expression.name);
         if (type && type.isAddr) {
             const templateBindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
+            // a reference to a pointer holds where that pointer is kept, as a reference local to one does.
+            const held = type.type.kind === AstKind.REFERENCE ? type.type.referentType : type.type;
             return {
                 addr: `(local.get $${type.local ?? expression.name})`,
-                type: type.type,
-                size: context.programAnalysis.sizeOfType(type.type, templateBindings),
-                layout: context.programAnalysis.layoutOfType(type.type, templateBindings),
+                type: held,
+                size: context.programAnalysis.sizeOfType(held, templateBindings),
+                layout: context.programAnalysis.layoutOfType(held, templateBindings),
                 readOnly: type.readOnly,
                 byValue: type.type.kind === AstKind.POINTER,
             };
