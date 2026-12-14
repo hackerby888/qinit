@@ -149,7 +149,7 @@ export interface ExternBlockDecl {
 
 export interface FriendDecl {
     kind: AstKind.FRIEND;
-    declaration: FunctionDecl | StructDecl | ClassTemplateDecl;
+    declaration: FunctionDecl | FunctionTemplateDecl | StructDecl | ClassTemplateDecl;
     span: Span;
 }
 

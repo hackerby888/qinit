@@ -2,7 +2,7 @@ import { AstKind, BinaryOp, CAST_TEMPLATE_NAMES, UnaryOp, UpdateOp, WatNodeType 
 import { addrIr, emitScalarLoad, isSignedScalarType, emitScalarStore, localSlotName } from "../memory/memory-operations";
 import { isScalarValueSlot, pointerValue, pointerVariable } from "../memory/reference-arguments";
 import { describeShape } from "../calls/call-shape";
-import { classOperandName, emitOverloadedOperatorStatement, operatorUse } from "./operator-overload";
+import { classOperandName, emitOverloadedOperatorStatement, isM256Operand, operatorUse } from "./operator-overload";
 import { subExpressions } from "../module/entry-context-validation";
 import { FunctionEmissionContext, ResolvedAddress } from "../types";
 import type { Expression, Statement } from "../../../ast";
@@ -83,8 +83,14 @@ export function emitDiscardedExpression(context: FunctionEmissionContext, expres
     }
     // `&&` and `||` are left to the branch below: asking their right side for a class could lower it where it must not run.
     const shortCircuits = expression.kind === AstKind.BINARY_OP && (expression.operator === BinaryOp.LOGICAL_AND || expression.operator === BinaryOp.LOGICAL_OR);
-    if (expression.kind === AstKind.BINARY_OP && !shortCircuits && emitOverloadedOperatorStatement(context, `operator${expression.operator}`, [expression.left, expression.right])) return "";
-    if (expression.kind === AstKind.UNARY_OP && operatorUse(expression) && emitOverloadedOperatorStatement(context, `operator${expression.operator}`, [expression.argument])) return "";
+    const use = (expression.kind === AstKind.BINARY_OP && !shortCircuits) || expression.kind === AstKind.UNARY_OP ? operatorUse(expression) : null;
+    if (use && emitOverloadedOperatorStatement(context, use.name, use.operands)) return "";
+    // a class has no operator but the ones declared for it: a use none of them takes is an error, not a statement that does nothing.
+    const stranded = use?.operands.find((operand) => classOperandName(context, operand) !== null && !isM256Operand(context, operand));
+    if (stranded) {
+        context.programAnalysis.error(`no viable ${use!.name} for '${classOperandName(context, stranded)}'`, stranded.span);
+        return "";
+    }
     // a statement that changes nothing emits nothing, as in C++.
     if (!hasEffect(expression)) return "";
 

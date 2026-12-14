@@ -7,8 +7,8 @@ import type { ResolvedSourceMethod, TemplateBindings } from "../../../semantics/
 import { addrIr, isSignedScalarType, lowerScalarLoad, narrowCastIr } from "../memory/memory-operations";
 import { aheadOfExpression, bindingOf, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
 import { compileLibraryFunction } from "../calls/library-function-compiler";
-import { helperCallOps } from "../calls/library-call";
-import { rankOverloads } from "../calls/overload-ranking";
+import { helperCallOps, templateOverloads } from "../calls/library-call";
+import { rankOverloads, type OverloadCandidate } from "../calls/overload-ranking";
 import { methodReturnType } from "./conversions";
 import { unsupportedError } from "../../../semantics/unsupported";
 
@@ -386,19 +386,25 @@ function parameterAccepts(context: FunctionEmissionContext, parameterType: TypeS
     return declared.name === operandClass || (operand?.kind === AstKind.NAME && declared.name === operand.name);
 }
 
-interface FreeOperator {
+// a non-member operator as a candidate: the operand types it takes and what it hands back, a template's own names bound by the operands.
+interface FreeOperator extends OverloadCandidate {
     key: string;
-    declaration: FunctionDecl;
+    returnType: TypeSpec;
+    declaration?: FunctionDecl;
     owner?: StructDecl;
 }
 
 /** A non-member operator at namespace scope — the only way to give a comparison to a type you do not own; keys and lowering reuse the free-call path.
  *  Candidates are first filtered by the class of each operand: `operator==` is declared many times, and ranking them all answers a two-word struct with a 32-byte compare.
- *  Several that take operands of these classes are then ranked on every operand, as a function call is. */
+ *  Several that take operands of these classes are then ranked on every operand, as a function call is. A template of the operator is one more of them. */
 function freeOperatorDeclaration(context: FunctionEmissionContext, operatorName: string, operands: Expression[], classes: Array<ClassType | null> = operands.map((operand) => classOperandType(context, operand))): FreeOperator | null {
     const programAnalysis = context.programAnalysis;
     const operandClasses = classes.map((operand) => operand?.name ?? null);
     const accepted: FreeOperator[] = [];
+    const templates = new Map<FunctionTemplateDecl, { key: string; owner?: StructDecl }>();
+    const offer = (template: FunctionTemplateDecl, key: string, owner?: StructDecl) => {
+        if (template.body) templates.set(template, { key, owner });
+    };
 
     // Only a class operand can name a user-declared operator; an all-scalar expression is the built-in.
     if (!operandClasses.some((name) => name !== null)) {
@@ -419,9 +425,11 @@ function freeOperatorDeclaration(context: FunctionEmissionContext, operatorName:
             }
 
             if (declaration.params.every((parameter, index) => parameterAccepts(context, parameter.type, operandClasses[index]))) {
-                accepted.push({ key, declaration });
+                accepted.push({ key, declaration, params: declaration.params, returnType: declaration.returnType });
             }
         }
+
+        for (const template of programAnalysis.libFnTemplates.get(key) ?? []) offer(template, key);
     }
 
     // A `friend` operator is written inside the class but is still a non-member: it takes both operands as arguments and has no `this`.
@@ -429,6 +437,8 @@ function freeOperatorDeclaration(context: FunctionEmissionContext, operatorName:
         const owner = operandClass ? context.programAnalysis.structByName(operandClass, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS) : undefined;
 
         for (const member of owner?.members ?? []) {
+            if (member.kind === AstKind.FRIEND && member.declaration.kind === AstKind.FUNCTION_TEMPLATE && member.declaration.name === operatorName) offer(member.declaration, `${operandClass}::${operatorName}`, owner);
+
             if (member.kind !== AstKind.FRIEND || member.declaration.kind !== AstKind.FUNCTION) {
                 continue;
             }
@@ -441,19 +451,23 @@ function freeOperatorDeclaration(context: FunctionEmissionContext, operatorName:
             }
 
             if (declaration.params.every((parameter, index) => parameterAccepts(context, parameter.type, operandClasses[index]))) {
-                accepted.push({ key: `${operandClass}::${operatorName}`, declaration, owner });
+                accepted.push({ key: `${operandClass}::${operatorName}`, declaration, owner, params: declaration.params, returnType: declaration.returnType });
             }
         }
     }
 
-    if (accepted.length < 2) return accepted[0] ?? null;
+    if (!templates.size && accepted.length < 2) return accepted[0] ?? null;
 
-    const ranked = rankOverloads(programAnalysis, accepted.map((found) => ({ found, params: found.declaration.params })), operands.map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, operands.map((operand) => bindingOf(context, operand)));
+    const argumentTypes = operands.map((operand) => context.lowering.deduceMethodArgumentType(context, operand));
+    // each template the operands can be, as stage 10 offers one to a call by name.
+    const made = templateOverloads(context, [...templates.keys()], argumentTypes, []).map((overload): FreeOperator => ({ ...templates.get(overload.template)!, template: overload.template, params: overload.params, returnType: programAnalysis.substInBindings(overload.template.returnType, overload.bind) }));
+
+    const ranked = rankOverloads(programAnalysis, [...accepted, ...made], argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, operands.map((operand) => bindingOf(context, operand)));
 
     if (!ranked) return null;
     if (ranked.tied) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, operands[0].span, operatorName);
 
-    return ranked.candidate.found;
+    return ranked.candidate;
 }
 
 /** The function a use of an operator names: a member of the left operand's class, or a non-member. C++ ranks the two kinds as one overload set. Neither leaves the built-in operator. Emits nothing. */
@@ -480,7 +494,7 @@ function chosenOperator(context: FunctionEmissionContext, operatorName: string, 
         free: false,
         params: [{ type: owner as TypeSpec, declared: selfReference(owner, !!method.definition.isConst) }, ...(method.definition.functionParameters ?? []).map((parameter) => ({ type: programAnalysis.substInBindings(programAnalysis.derefType(parameter.type), method.ownerBindings), declared: parameter.type, defaultValue: parameter.defaultValue }))],
     }));
-    const ranked = rankOverloads(programAnalysis, [{ free: true, params: free.declaration.params }, ...members], operands.map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, operands.map((operand) => bindingOf(context, operand)));
+    const ranked = rankOverloads(programAnalysis, [{ free: true, params: free.params }, ...members], operands.map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, operands.map((operand) => bindingOf(context, operand)));
 
     // a tie stays with the member, as before; clang refuses that contract.
     return ranked && !ranked.tied && ranked.candidate.free ? { owner: null, free } : { owner, free: null };
@@ -490,7 +504,7 @@ function chosenOperator(context: FunctionEmissionContext, operatorName: string, 
 function chosenResultType(context: FunctionEmissionContext, operatorName: string, operands: Expression[], classes?: Array<ClassType | null>): TypeSpec | null {
     const { owner, free } = chosenOperator(context, operatorName, operands, classes);
 
-    if (free) return context.programAnalysis.derefType(free.declaration.returnType);
+    if (free) return context.programAnalysis.derefType(free.returnType);
     if (!owner) return null;
 
     return methodReturnType(context.programAnalysis, owner, operatorName, operands.length - 1, { types: () => operands.slice(1).map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), explicit: [], bindings: () => operands.slice(1).map((operand) => bindingOf(context, operand)), constObject: () => bindingOf(context, operands[0]) === Binding.CONST });
@@ -506,7 +520,7 @@ export function operatorResultType(context: FunctionEmissionContext, expression:
 // Whether the non-member equality chosen for these operands yields bool, the same condition the member path checks before rewriting `!=`.
 function freeEqualityReturnsBool(context: FunctionEmissionContext, operands: Expression[]): boolean {
     const found = freeOperatorDeclaration(context, "operator==", operands);
-    const returned = found ? context.programAnalysis.derefType(found.declaration.returnType) : null;
+    const returned = found ? context.programAnalysis.derefType(found.returnType) : null;
 
     return returned?.kind === AstKind.NAME && returned.name === "bool";
 }
@@ -545,9 +559,12 @@ function operatorArgumentNodes(context: FunctionEmissionContext, info: CompiledH
 
 // a non-member operator compiled; nothing of the call is emitted.
 function compiledFreeOperator(context: FunctionEmissionContext, found: FreeOperator, operands: Expression[]): CompiledHelperMetadata | null {
-    return found.owner
-        ? context.lowering.compileLibraryFunctionInstance(context, friendDefinition(found.key, found.declaration), operands)
-        : compileLibraryFunction(context.programAnalysis, found.key, found.declaration, `${found.key}@${context.programAnalysis.declarationId(found.declaration.body!)}`);
+    // a template is made for these operands.
+    if (found.template) return context.lowering.compileLibraryFunctionInstance(context, found.template, operands, [], false, found.key);
+
+    const declaration = found.declaration!;
+
+    return found.owner ? context.lowering.compileLibraryFunctionInstance(context, friendDefinition(found.key, declaration), operands) : compileLibraryFunction(context.programAnalysis, found.key, declaration, `${found.key}@${context.programAnalysis.declarationId(declaration.body!)}`);
 }
 
 // run a non-member operator as a statement. A class it returns lands in a block of its own, whose address is handed back.

@@ -1,5 +1,5 @@
 import { AstKind, TokenKind } from "../../../shared/enums";
-import type { ClassTemplateDecl, Declaration, FunctionTemplateDecl, Statement, TemplateParam, TypeSpec } from "../../../ast";
+import type { ClassTemplateDecl, Declaration, FriendDecl, FunctionTemplateDecl, Statement, TemplateParam, TypeSpec } from "../../../ast";
 import { isTypeKeyword } from "../../lexer";
 import type { Parser } from "../parser";
 
@@ -68,10 +68,11 @@ export class TemplateParser {
         return params;
     }
 
-    parseFunctionTemplate(params: TemplateParam[]): FunctionTemplateDecl {
+    parseFunctionTemplate(params: TemplateParam[]): FunctionTemplateDecl | FriendDecl {
         // Storage-class / qualifier specifiers before the return type (static constexpr inline ...).
         let isConstexpr = false;
         let isStatic = false;
+        let isFriend = false;
         while (true) {
             if (this.parser.state.tryConsumeKeyword("static")) {
                 isStatic = true;
@@ -85,6 +86,7 @@ export class TemplateParser {
                 continue;
             }
             if (this.parser.state.tryConsumeKeyword("friend")) {
+                isFriend = true;
                 continue;
             }
             break;
@@ -113,7 +115,7 @@ export class TemplateParser {
         } else {
             this.parser.state.expect(TokenKind.SEMICOLON, "function declaration");
         }
-        return {
+        const template: FunctionTemplateDecl = {
             kind: AstKind.FUNCTION_TEMPLATE,
             name: nameTok,
             params,
@@ -126,5 +128,7 @@ export class TemplateParser {
             isStatic,
             span: this.parser.recovery.makeSpan(retType.span ?? this.parser.state.peek().span),
         };
+        // a friend is no member of the class it is written in.
+        return isFriend ? { kind: AstKind.FRIEND, declaration: template, span: template.span } : template;
     }
 }

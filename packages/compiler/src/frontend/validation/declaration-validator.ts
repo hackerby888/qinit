@@ -311,6 +311,9 @@ export function checkStruct(validator: Validator, structDeclaration: StructDecl)
         if (member.kind === AstKind.FRIEND && member.declaration.kind === AstKind.FUNCTION && member.declaration.body) {
             bodies.push({ fn: member.declaration, templateParameters: [] });
         }
+        if (member.kind === AstKind.FRIEND && member.declaration.kind === AstKind.FUNCTION_TEMPLATE && member.declaration.body) {
+            bodies.push({ fn: templateAsFunction(member.declaration), templateParameters: member.declaration.params });
+        }
         if (member.kind === AstKind.FUNCTION_TEMPLATE && member.body) {
             const fn = templateAsFunction(member);
             bodies.push({ fn, templateParameters: member.params });

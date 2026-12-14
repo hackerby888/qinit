@@ -4,6 +4,7 @@ import { unsignedScalar } from "../expressions/conversions";
 import { FunctionEmissionContext, CompiledHelperMetadata, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import { MATH_INTRINSIC_NAMES, isAuthoritativeSymbol, symbolBaseName } from "../abi/tables";
 import type { TypeSpec, Expression, FunctionDecl, Span, StructDecl, FunctionTemplateDecl } from "../../../ast";
+import type { TemplateBindings } from "../../../semantics/types";
 import { describeShape } from "./call-shape";
 import { compileLibraryFunction } from "./library-function-compiler";
 import { alikeOverloads, rankOverloads, templateBindingsFor, templateTakes, type OverloadCandidate } from "./overload-ranking";
@@ -53,7 +54,7 @@ export function emitAggHelperCall(
     context.lines.push(`    ${callThenWriteBacks(context, `(call ${info.label} ${scratchAddress}${operands ? " " + operands : ""})`, WatNodeType.VOID, spills)}`);
     return scratchAddress;
 }
-type TemplateOverload = OverloadCandidate & { template: FunctionTemplateDecl };
+type TemplateOverload = OverloadCandidate & { template: FunctionTemplateDecl; bind: TemplateBindings };
 
 function takesArgumentCount(definition: FunctionTemplateDecl, count: number): boolean {
     const parameters = definition.functionParameters ?? [];
@@ -68,14 +69,14 @@ export function visibleTemplates(context: FunctionEmissionContext, sourceKeys: s
     return { key, templates: members ? own : all, members };
 }
 // each template as an overload of a call: its parameters with what the call makes of its own ones. A template the call cannot be is left out.
-function templateOverloads(context: FunctionEmissionContext, templates: FunctionTemplateDecl[], argumentTypes: (TypeSpec | null)[], explicit: TypeSpec[]): TemplateOverload[] {
+export function templateOverloads(context: FunctionEmissionContext, templates: FunctionTemplateDecl[], argumentTypes: (TypeSpec | null)[], explicit: TypeSpec[]): TemplateOverload[] {
     const programAnalysis = context.programAnalysis;
     const outer = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
     return templates.flatMap((template) => {
         if (explicit.length > template.params.length) return [];
         const bind = templateBindingsFor(programAnalysis, template, (index) => argumentTypes[index] ?? null, explicit, outer);
         if (!templateTakes(programAnalysis, template, bind, argumentTypes, explicit.length, outer)) return [];
-        return [{ template, params: (template.functionParameters ?? []).map((parameter) => ({ type: programAnalysis.substInBindings(takenAs(programAnalysis, parameter.type), bind), declared: parameter.type, defaultValue: parameter.defaultValue })) }];
+        return [{ template, bind, params: (template.functionParameters ?? []).map((parameter) => ({ type: programAnalysis.substInBindings(takenAs(programAnalysis, parameter.type), bind), declared: parameter.type, defaultValue: parameter.defaultValue })) }];
     });
 }
 /** The overload a call means among the functions and the function templates of its name, by the rule C++ uses; null when none takes it. A call no one of them takes best is refused, unless the caller only asks. */
