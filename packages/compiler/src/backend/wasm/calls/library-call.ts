@@ -3,12 +3,12 @@ import { narrowCast } from "../memory/memory-operations";
 import { unsignedScalar } from "../expressions/conversions";
 import { FunctionEmissionContext, CompiledHelperMetadata, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import { MATH_INTRINSIC_NAMES, isAuthoritativeSymbol, symbolBaseName } from "../abi/tables";
-import type { TypeSpec, Expression, Declaration, Span, StructDecl, FunctionTemplateDecl } from "../../../ast";
+import type { TypeSpec, Expression, FunctionDecl, Span, StructDecl, FunctionTemplateDecl } from "../../../ast";
 import { describeShape } from "./call-shape";
 import { compileLibraryFunction } from "./library-function-compiler";
-import { rankOverloads, type OverloadFit } from "./overload-ranking";
+import { alikeOverloads, rankOverloads, templateBindingsFor, templateTakes, type OverloadCandidate } from "./overload-ranking";
 import { unsupportedError } from "../../../semantics/unsupported";
-import { aheadOfExpression, bindingOf, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
+import { aheadOfExpression, bindingOf, callThenWriteBacks, takenAs, type ReferenceSpills } from "../memory/reference-arguments";
 // Build the args for a helper call (scalar args by value, reference/aggregate args by address).
 export function helperCallOps(
     context: FunctionEmissionContext,
@@ -53,25 +53,44 @@ export function emitAggHelperCall(
     context.lines.push(`    ${callThenWriteBacks(context, `(call ${info.label} ${scratchAddress}${operands ? " " + operands : ""})`, WatNodeType.VOID, spills)}`);
     return scratchAddress;
 }
-// the overload of a set that best takes a call, mirroring C++ overload resolution over the types this compiler can name; null when none can take it.
-export function rankHelperOverloads(context: FunctionEmissionContext, set: CompiledHelperMetadata[], callArguments: Expression[]): (OverloadFit & { info: CompiledHelperMetadata; tied: boolean }) | null {
-    const argumentTypes = callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument));
-    const ranked = rankOverloads(context.programAnalysis, set, argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, callArguments.map((argument) => bindingOf(context, argument)));
-    return ranked && { ...ranked, info: ranked.candidate };
-}
-// two overloads that take a call equally well are not told apart by declaration order: the call is refused, as naming it is all a caller can add.
-export function pickHelperOverload(context: FunctionEmissionContext, set: CompiledHelperMetadata[], callArguments: Expression[], call?: { name: string; span: Span }): CompiledHelperMetadata | null {
-    const ranked = rankHelperOverloads(context, set, callArguments);
-    if (ranked?.tied && call) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, call.span, call.name);
-    return ranked?.info ?? null;
-}
+type TemplateOverload = OverloadCandidate & { template: FunctionTemplateDecl };
+
 function takesArgumentCount(definition: FunctionTemplateDecl, count: number): boolean {
     const parameters = definition.functionParameters ?? [];
     return count <= parameters.length && parameters.slice(count).every((parameter) => parameter.defaultValue !== undefined);
 }
-function isOwnTypeParameter(context: FunctionEmissionContext, definition: FunctionTemplateDecl, type: TypeSpec): boolean {
-    const referent = context.programAnalysis.derefType(type);
-    return referent.kind === AstKind.NAME && definition.params.some((parameter) => parameter.kind === AstKind.TYPE && parameter.name === referent.name);
+/** The function templates a call by name can mean, and the name they are kept under: those of the contract hide those written outside it, as its functions do. */
+export function visibleTemplates(context: FunctionEmissionContext, sourceKeys: string[], memberFunctions: boolean): { key?: string; templates: FunctionTemplateDecl[]; members: boolean } {
+    const key = sourceKeys.find((candidate) => context.programAnalysis.libFnTemplates.has(candidate));
+    const all = (key ? context.programAnalysis.libFnTemplates.get(key) : undefined) ?? [];
+    const own = all.filter((template) => context.programAnalysis.contractStruct?.members.includes(template));
+    const members = memberFunctions || own.length > 0;
+    return { key, templates: members ? own : all, members };
+}
+// each template as an overload of a call: its parameters with what the call makes of its own ones. A template the call cannot be is left out.
+function templateOverloads(context: FunctionEmissionContext, templates: FunctionTemplateDecl[], argumentTypes: (TypeSpec | null)[], explicit: TypeSpec[]): TemplateOverload[] {
+    const programAnalysis = context.programAnalysis;
+    const outer = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
+    return templates.flatMap((template) => {
+        if (explicit.length > template.params.length) return [];
+        const bind = templateBindingsFor(programAnalysis, template, (index) => argumentTypes[index] ?? null, explicit, outer);
+        if (!templateTakes(programAnalysis, template, bind, argumentTypes, explicit.length, outer)) return [];
+        return [{ template, params: (template.functionParameters ?? []).map((parameter) => ({ type: programAnalysis.substInBindings(takenAs(programAnalysis, parameter.type), bind), declared: parameter.type, defaultValue: parameter.defaultValue })) }];
+    });
+}
+/** The overload a call means among the functions and the function templates of its name, by the rule C++ uses; null when none takes it. A call no one of them takes best is refused, unless the caller only asks. */
+export function chooseOverload<Function extends OverloadCandidate>(context: FunctionEmissionContext, call: { name: string; span: Span; callArguments: Expression[] }, functions: Function[], templates: FunctionTemplateDecl[], explicit: TypeSpec[], refuse = true): Function | TemplateOverload | null {
+    const argumentTypes = call.callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument));
+    const made = templateOverloads(context, templates, argumentTypes, explicit);
+    // template arguments written at the call name a template, never the function beside it.
+    const offered: (Function | TemplateOverload)[] = [...(explicit.length ? [] : functions), ...made];
+    const ranked = rankOverloads(context.programAnalysis, offered, argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, call.callArguments.map((argument) => bindingOf(context, argument)));
+    if (!ranked) return null;
+    // a tie left by an argument with no type to name, or between overloads alike in every parameter type, is not ranked here; any other tie is one C++ has too.
+    if (refuse && ranked.tied) {
+        throw !ranked.typed || alikeOverloads(context.programAnalysis, offered, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS) ? unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, call.span, call.name) : new Error(`ambiguous call to ${call.name}`);
+    }
+    return ranked.candidate;
 }
 // Resolve a helper / lib-fn name to its (possibly just-compiled) info, or null.
 export function lookupHelper(
@@ -85,25 +104,21 @@ export function lookupHelper(
     const name = expression.callee.name;
     const base = symbolBaseName(name);
     const sourceKeys = context.programAnalysis.namespaceCandidates(name, context.sourceNamespace, context.usingNamespaces);
-    const set = context.programAnalysis.helperOverloads.get(expression.callee.name);
+    const set = context.programAnalysis.helperOverloads.get(name) ?? [];
     const templateArguments = (expression as Expression & { templateArguments?: TypeSpec[] }).templateArguments ?? [];
-    const templateKey = sourceKeys.find((key) => context.programAnalysis.libFnTemplates.has(key));
-    const templates = (templateKey ? context.programAnalysis.libFnTemplates.get(templateKey) : undefined) ?? [];
-    let info: CompiledHelperMetadata | null | undefined;
-    if (set?.length) {
-        // template arguments written at the call name a template, never the function beside it.
-        const ranked = templateArguments.length ? null : rankHelperOverloads(context, set, expression.callArguments);
-        if (ranked?.tied) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, expression.span, name);
-        const rivals = ranked && !ranked.exact ? templates.filter((definition) => takesArgumentCount(definition, expression.callArguments.length)) : [];
-        if (ranked && rivals.length) {
-            // a template whose parameters are all its own type parameters fits every argument exactly, which beats a function that has to convert one; any other pair is not ranked here.
-            const deducedThroughout = rivals.every((definition) => (definition.functionParameters ?? []).slice(0, expression.callArguments.length).every((parameter) => isOwnTypeParameter(context, definition, parameter.type)));
-            if (!ranked.typed || !deducedThroughout) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, expression.span, name);
-        } else info = ranked?.info;
-        if (!info && !templates.some((definition) => takesArgumentCount(definition, expression.callArguments.length))) throw new Error(`no overload of '${name}' takes these arguments`);
-    } else info = sourceKeys.map((key) => context.programAnalysis.helpers.get(key)).find((candidate) => candidate !== undefined);
-    // a member of the contract hides every function of its name outside it, so only a name with no member overloads looks further.
-    if (!info && !set?.length) {
+    const visible = visibleTemplates(context, sourceKeys, set.length > 0);
+    const call = { name, span: expression.span, callArguments: expression.callArguments };
+    const made = (template: FunctionTemplateDecl) => context.lowering.compileLibraryFunctionInstance(context, template, expression.callArguments, templateArguments, isAuthoritativeSymbol(visible.key!), visible.key!);
+    // a member of the contract hides every function of its name outside it. One template alone is taken as it is.
+    if (visible.members) {
+        const chosen = set.length || visible.templates.length > 1 ? chooseOverload(context, call, set, visible.templates, templateArguments) : { template: visible.templates[0] };
+        if (!chosen) throw new Error(`no overload of '${name}' takes these arguments`);
+        return "template" in chosen ? made(chosen.template) : chosen;
+    }
+    let info = sourceKeys.map((key) => context.programAnalysis.helpers.get(key)).find((candidate) => candidate !== undefined) ?? null;
+    let template: FunctionTemplateDecl | undefined;
+    let templates = visible.templates;
+    if (!info) {
         let unfit = false;
         for (const sourceKey of sourceKeys) {
             const defs = context.programAnalysis.libFnOverloads.get(sourceKey);
@@ -111,31 +126,33 @@ export function lookupHelper(
             const compiled = defs
                 .map((definition) => compileLibraryFunction(context.programAnalysis, sourceKey, definition, `${sourceKey}@${context.programAnalysis.declarationId(definition.body!)}`))
                 .filter((candidate): candidate is CompiledHelperMetadata => candidate !== null);
-            if (compiled.length) info = pickHelperOverload(context, compiled, expression.callArguments, { name, span: expression.span });
-            if (info) break;
-            unfit ||= compiled.length > 1;
+            if (!compiled.length) continue;
+            // the templates written beside these functions are overloads of the same call.
+            const rivals = sourceKey === visible.key ? templates : [];
+            if (rivals.length) templates = [];
+            const chosen = chooseOverload(context, call, compiled, rivals, templateArguments);
+            if (chosen && "template" in chosen) template = chosen.template;
+            else info = chosen;
+            if (info || template) break;
+            // template arguments written at the call name no function.
+            unfit ||= compiled.length + rivals.length > 1 || templateArguments.length > 0;
         }
-        // several functions of the name and none takes the call: the first one written is not the answer.
-        if (unfit && !info && !templates.some((definition) => takesArgumentCount(definition, expression.callArguments.length))) throw new Error(`no overload of '${name}' takes these arguments`);
+        // several overloads of the name and none takes the call: the first one written is not the answer.
+        if (unfit && !info && !template && !templates.some((definition) => takesArgumentCount(definition, expression.callArguments.length))) throw new Error(`no overload of '${name}' takes these arguments`);
     }
-    if (!info && !set?.length && !MATH_INTRINSIC_NAMES.has(base)) {
+    if (!info && !template && !MATH_INTRINSIC_NAMES.has(base)) {
         for (const sourceKey of sourceKeys) {
             info = compileLibraryFunction(context.programAnalysis, sourceKey);
             if (info) break;
         }
     }
-    if (!info) {
-        // Instantiate the namespace template whose parameters best match this call.
-        if (templates.length)
-            info = context.lowering.compileLibraryFunctionInstance(
-                context,
-                context.lowering.selectLibraryFunctionOverload(context, templates, expression.callArguments),
-                expression.callArguments,
-                templateArguments,
-                isAuthoritativeSymbol(templateKey!),
-                templateKey!,
-            );
+    if (!info && !template && templates.length) {
+        // several templates of the name are overloads of the call; one alone is taken as it is.
+        const chosen = templates.length > 1 ? chooseOverload(context, call, [], templates, templateArguments) : { template: templates[0] };
+        if (!chosen) throw new Error(`no overload of '${name}' takes these arguments`);
+        template = chosen.template;
     }
+    if (template) info = made(template);
     if (!info && name.includes("::")) {
         // Qualified static member calls resolve by flattened namespace members; structByName strips qualifiers.
         const segs = name.split("::");
@@ -145,15 +162,13 @@ export function lookupHelper(
         const sd = boundOwner
             ? (context.programAnalysis.structOf(boundOwner, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS) ?? undefined)
             : context.programAnalysis.structByName(ownerName, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
-        const statics = (sd?.members ?? []).filter((member): member is Declaration & { kind: AstKind.FUNCTION } => member.kind === AstKind.FUNCTION && member.name === method && member.isStatic && !!member.body);
-        let fn = statics[0];
-        if (statics.length > 1) {
-            // several static methods of one name are told apart as helpers are: by every argument.
-            const argumentTypes = expression.callArguments.map((argument) => context.lowering.deduceMethodArgumentType(context, argument));
-            const ranked = rankOverloads(context.programAnalysis, statics.map((member) => ({ member, params: member.params })), argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, expression.callArguments.map((argument) => bindingOf(context, argument)));
-            if (!ranked) throw new Error(`no overload of '${name}' takes these arguments`);
-            if (ranked.tied) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, expression.span, name);
-            fn = ranked.candidate.member;
+        const named = (sd?.members ?? []).filter((member): member is FunctionDecl | FunctionTemplateDecl => (member.kind === AstKind.FUNCTION || member.kind === AstKind.FUNCTION_TEMPLATE) && member.name === method && !!member.isStatic && !!member.body);
+        let fn: FunctionDecl | FunctionTemplateDecl | undefined = named[0];
+        if (named.length > 1) {
+            // several static methods of one name, templates among them, are told apart as helpers are: by every argument.
+            const chosen = chooseOverload(context, call, named.flatMap((member) => (member.kind === AstKind.FUNCTION ? [{ member, params: member.params }] : [])), named.filter((member) => member.kind === AstKind.FUNCTION_TEMPLATE), templateArguments);
+            if (!chosen) throw new Error(`no overload of '${name}' takes these arguments`);
+            fn = "template" in chosen ? chosen.template : chosen.member;
         }
         if (sd && fn) {
             // Resolve parameter and return types against nested owner declarations.
@@ -176,8 +191,8 @@ export function lookupHelper(
             const def: FunctionTemplateDecl = {
                 kind: AstKind.FUNCTION_TEMPLATE,
                 name: `${sd.name}::${method}`,
-                params: [],
-                functionParameters: fn.params.map((parameter) => ({
+                params: fn.kind === AstKind.FUNCTION_TEMPLATE ? fn.params : [],
+                functionParameters: (fn.kind === AstKind.FUNCTION_TEMPLATE ? (fn.functionParameters ?? []) : fn.params).map((parameter) => ({
                     ...parameter,
                     type: qual(parameter.type),
                 })),
@@ -186,7 +201,7 @@ export function lookupHelper(
                 isConstexpr: fn.isConstexpr,
                 span: fn.span,
             };
-            info = context.lowering.compileLibraryFunctionInstance(context, def, expression.callArguments);
+            info = context.lowering.compileLibraryFunctionInstance(context, def, expression.callArguments, fn.kind === AstKind.FUNCTION_TEMPLATE ? templateArguments : []);
         }
     }
     return info ?? null;

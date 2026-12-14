@@ -8,7 +8,7 @@ import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { firstInfidelitySince } from "../../../semantics/analysis-diagnostics";
 import type { TypeSpec, Expression, FunctionTemplateDecl, ParamDecl } from "../../../ast";
 import * as watIr from "../wat-ir";
-import { chooseMethod } from "./overload-ranking";
+import { chooseMethod, templateBindingsFor, withOwnBindings } from "./overload-ranking";
 import { deducedArgumentType, methodReturnType } from "../expressions/conversions";
 import { parsedAggregateLayout } from "./qpi";
 import { aheadOfExpression, bindingOf, callThenWriteBacks, declaredConst, spillForMutableReference, takenAs, type ReferenceSpills } from "../memory/reference-arguments";
@@ -78,41 +78,8 @@ export function compileContainerMethod(
     const cached = programAnalysis.compiledMethods.get(cacheKey);
     if (cached) return cached;
     let ownerBindings = resolvedMethod.ownerBindings;
-    // Type parameters the call spelled out. By name rather than `types.has`, which is also true for the
-    // enclosing class's bindings — a method parameter shadowing one would then never deduce.
-    const explicitlyBoundTypeParams = new Set<string>();
-    if (explicitTemplateArgs.length) {
-        const types = new Map(ownerBindings.types);
-        const values = new Map(ownerBindings.values);
-        const valueTypes = new Map(ownerBindings.valueTypes);
-        definition.params.forEach((parameter, index) => {
-            const argument = explicitTemplateArgs[index];
-            if (!argument) return;
-            if (parameter.kind === AstKind.TYPE) {
-                types.set(parameter.name, argument);
-                explicitlyBoundTypeParams.add(parameter.name);
-            } else {
-                values.set(parameter.name, programAnalysis.valueOfTypeArg(argument, ownerBindings));
-                valueTypes.set(parameter.name, parameter.type);
-            }
-        });
-        ownerBindings = { ...ownerBindings, types, values, valueTypes };
-    }
-    // Infer member-template types structurally from concrete call arguments instead of assigning semantics to specific method names.
-    if (resolvedMethod.requiresMethodTemplateInference && definition.params.some((param) => param.kind === AstKind.TYPE)) {
-        const types = new Map(ownerBindings.types);
-        const templateTypeNames = new Set(definition.params.filter((param) => param.kind === AstKind.TYPE).map((param) => param.name));
-        for (let index = 0; index < (definition.functionParameters ?? []).length; index++) {
-            const declared = programAnalysis.derefType(definition.functionParameters![index].type);
-            const actual = resolvedMethodArgumentTypes[index];
-            // An explicitly supplied template argument is not a deduction candidate: `twice<uint8>(200)`
-            // means uint8 whatever the literal's own type is.
-            if (declared.kind === AstKind.NAME && templateTypeNames.has(declared.name) && actual && !explicitlyBoundTypeParams.has(declared.name)) {
-                types.set(declared.name, actual);
-            }
-        }
-        ownerBindings = { ...ownerBindings, types };
-    }
+    // a method template's own parameters are what the call writes for them, then what its arguments make of them; one of its own names hides the class's.
+    if (definition.params.length) ownerBindings = withOwnBindings(ownerBindings, templateBindingsFor(programAnalysis, definition, (index) => resolvedMethodArgumentTypes[index] ?? null, explicitTemplateArgs, ownerBindings));
     const functionParameters = (definition.functionParameters ?? []).map((parameter) => classifyMethodParam(programAnalysis, parameter, ownerBindings));
     const retType = programAnalysis.substInBindings(programAnalysis.derefType(definition.returnType), ownerBindings);
     const returnsAddr = definition.returnType.kind === AstKind.REFERENCE || definition.returnType.kind === AstKind.POINTER;

@@ -6,6 +6,7 @@ import { emitHelperFunction } from "../functions/function-emitter";
 import { FunctionEmissionContext, CompiledHelperMetadata, TemplateBindings, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import { isAuthoritativeSymbol } from "../abi/tables";
 import { deducedArgumentType } from "../expressions/conversions";
+import { templateBindingsFor } from "./overload-ranking";
 import type { TypeSpec, Expression, FunctionDecl, FunctionTemplateDecl } from "../../../ast";
 // Compile helpers with scalar-by-value and aggregate-by-address parameters.
 export function compileLibraryFunction(
@@ -97,20 +98,6 @@ export function deduceLibraryFunctionBindings(
     callArguments: Expression[],
     explicit: TypeSpec[] = [],
 ): TemplateBindings {
-    const types = new Map<string, TypeSpec>();
-    const values = new Map<string, bigint>();
-    const typeParams = new Set(def.params.filter((parameter) => parameter.kind === AstKind.TYPE).map((type) => type.name));
-    const valueParams = new Set(def.params.filter((parameter) => parameter.kind !== AstKind.TYPE).map((type) => type.name));
-    const fps = def.functionParameters ?? [];
-    def.params.forEach((param, index) => {
-        const argument = explicit[index];
-        if (!argument) return;
-        if (param.kind === AstKind.TYPE) {
-            types.set(param.name, context.thisBind ? context.programAnalysis.substInBindings(argument, context.thisBind) : argument);
-        } else {
-            values.set(param.name, context.programAnalysis.valueOfTypeArg(argument, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS));
-        }
-    });
     const argType = (expression: Expression): TypeSpec | null => {
         let type = context.lowering.inspectExpressionAddress(context, expression)?.type ?? null;
         if (!type) {
@@ -130,85 +117,7 @@ export function deduceLibraryFunctionBindings(
         }
         return type;
     };
-    for (let fpIndex = 0; fpIndex < fps.length; fpIndex++) {
-        const argument = callArguments[fpIndex];
-        if (!argument) continue;
-        const pt = context.programAnalysis.derefType(fps[fpIndex].type);
-        if (pt.kind === AstKind.TEMPLATE_INSTANCE) {
-            const at = argType(argument);
-            if (at?.kind !== AstKind.TEMPLATE_INSTANCE || at.name !== pt.name) continue;
-            for (let nestedIndex = 0; nestedIndex < pt.callArguments.length && nestedIndex < at.callArguments.length; nestedIndex++) {
-                const pa = pt.callArguments[nestedIndex];
-                if (pa.kind !== AstKind.NAME) continue;
-                if (typeParams.has(pa.name) && !types.has(pa.name)) types.set(pa.name, at.callArguments[nestedIndex]);
-                else if (valueParams.has(pa.name) && !values.has(pa.name))
-                    values.set(pa.name, context.programAnalysis.valueOfTypeArg(at.callArguments[nestedIndex]));
-            }
-        } else if (pt.kind === AstKind.NAME && typeParams.has(pt.name) && !types.has(pt.name)) {
-            const at = argType(argument);
-            if (at) types.set(pt.name, at);
-        }
-    }
-    const valueTypes = new Map(def.params.flatMap((parameter) => (parameter.kind === AstKind.TYPE ? [] : [[parameter.name, parameter.type] as const])));
-    return { types, values, structs: new Map(), valueTypes };
-}
-// Pick the overload whose parameter patterns best match concrete arguments.
-export function selectLibraryFunctionOverload(
-    context: FunctionEmissionContext,
-    defs: FunctionTemplateDecl[],
-    callArguments: Expression[],
-): FunctionTemplateDecl {
-    if (defs.length === 1) return defs[0];
-    const argTypeOf = (expression: Expression): TypeSpec | null => {
-        let type = context.lowering.inspectExpressionAddress(context, expression)?.type ?? null;
-        if (!type) return null;
-        type = context.programAnalysis.derefType(type);
-        if (context.thisBind) type = context.programAnalysis.derefType(context.programAnalysis.substInBindings(type, context.thisBind));
-        return type;
-    };
-    const argTypes = callArguments.map(argTypeOf);
-    const score = (def: FunctionTemplateDecl): number => {
-        const fps = def.functionParameters ?? [];
-        if (callArguments.length > fps.length) return -1;
-        const tparams = new Set(def.params.map((parameter) => parameter.name));
-        let size = 0;
-        for (let index = 0; index < fps.length && index < callArguments.length; index++) {
-            const pat = context.programAnalysis.derefType(fps[index].type);
-            const at = argTypes[index];
-            if (!at) continue;
-            if (pat.kind === AstKind.NAME) {
-                if (tparams.has(pat.name)) size += 1;
-                else if (at.kind === AstKind.NAME && at.name === pat.name) size += 2;
-                continue;
-            }
-            if (pat.kind === AstKind.TEMPLATE_INSTANCE && at.kind === AstKind.TEMPLATE_INSTANCE) {
-                if (pat.name !== at.name) return -1;
-                for (let nestedIndex = 0; nestedIndex < pat.callArguments.length && nestedIndex < at.callArguments.length; nestedIndex++) {
-                    const pa = pat.callArguments[nestedIndex];
-                    if (pa.kind !== AstKind.NAME) continue;
-                    if (tparams.has(pa.name)) {
-                        size += 1;
-                    } else {
-                        const aa = at.callArguments[nestedIndex];
-                        if (aa.kind === AstKind.NAME && aa.name === pa.name) size += 2;
-                        else if (aa.kind === AstKind.TEMPLATE_INSTANCE && aa.name === pa.name) size += 2;
-                        else return -1;
-                    }
-                }
-            }
-        }
-        return size;
-    };
-    let best = defs[0];
-    let bestScore = score(defs[0]);
-    for (let definitionIndex = 1; definitionIndex < defs.length; definitionIndex++) {
-        const size = score(defs[definitionIndex]);
-        if (size > bestScore) {
-            best = defs[definitionIndex];
-            bestScore = size;
-        }
-    }
-    return best;
+    return templateBindingsFor(context.programAnalysis, def, (index) => (callArguments[index] ? argType(callArguments[index]) : null), explicit, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
 }
 // Instantiate a free function template for the concrete types at a call site, emitting its wasm function.
 export function compileLibraryFunctionInstance(

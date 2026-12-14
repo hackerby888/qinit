@@ -5,7 +5,7 @@ import type { ResolvedSourceMethod, TemplateBindings } from "../../../semantics/
 import { SCALAR_SIZE, MATH_INTRINSIC_NAMES } from "../abi/tables";
 import { describeShape } from "../calls/call-shape";
 import { chooseMethod } from "../calls/overload-ranking";
-import { bindingOf } from "../memory/reference-arguments";
+import { bindingOf, takenAs } from "../memory/reference-arguments";
 import { platformPrimitive } from "../calls/platform-primitives";
 import { subscriptCall } from "../memory/address-resolution";
 import { EMPTY_TEMPLATE_BINDINGS } from "../types";
@@ -618,21 +618,38 @@ function contextCallInfo(context: FunctionEmissionContext, expression: Expressio
         const sibling = methodCallInfo(context, owner, method, expression);
         if (sibling) return sibling;
     }
-    const set = programAnalysis.helperOverloads.get(nm);
-    const helper = set?.length ? context.lowering.pickHelperOverload(context, set, expression.callArguments ?? []) : programAnalysis.helpers.get(nm);
-    if (helper) return declared(helper.retType);
-    for (const key of programAnalysis.namespaceCandidates(nm, context.sourceNamespace, context.usingNamespaces)) {
-        // a free function not yet compiled still declares what it returns, as long as its overloads agree
-        const definitions = programAnalysis.libFnOverloads.get(key);
-        if (definitions?.length) {
-            const first = declared(definitions[0].returnType);
-            return first && definitions.every((definition) => sameScalar(declared(definition.returnType), first)) ? first : null;
-        }
-        const templates = programAnalysis.libFnTemplates.get(key);
-        if (templates?.length) {
-            const definition = context.lowering.selectLibraryFunctionOverload(context, templates, expression.callArguments ?? []);
-            const own = ownParameterReturn(context, definition, null, expression);
-            return own !== undefined ? own : declared(definition.returnType);
+    // the call's type is that of the overload it means: the one the call itself is lowered to.
+    const set = programAnalysis.helperOverloads.get(nm) ?? [];
+    const sourceKeys = programAnalysis.namespaceCandidates(nm, context.sourceNamespace, context.usingNamespaces);
+    const visible = context.lowering.visibleTemplates(context, sourceKeys, set.length > 0);
+    const call = { name: nm, span: expression.span, callArguments: expression.callArguments ?? [] };
+    const explicit = (expression as Expression & { templateArguments?: TypeSpec[] }).templateArguments ?? [];
+    const made = (definition: FunctionTemplateDecl) => {
+        const own = ownParameterReturn(context, definition, null, expression);
+        return own !== undefined ? own : declared(definition.returnType);
+    };
+    if (visible.members) {
+        const chosen = set.length || visible.templates.length > 1 ? context.lowering.chooseOverload(context, call, set, visible.templates, explicit, false) : { template: visible.templates[0] };
+        if (chosen) return "template" in chosen ? made(chosen.template) : declared(chosen.retType);
+    } else {
+        const helper = programAnalysis.helpers.get(nm);
+        if (helper) return declared(helper.retType);
+        for (const key of sourceKeys) {
+            const definitions = programAnalysis.libFnOverloads.get(key) ?? [];
+            const rivals = key === visible.key ? visible.templates : [];
+            if (definitions.length && rivals.length) {
+                const chosen = context.lowering.chooseOverload(context, call, definitions.map((declaration) => ({ declaration, params: declaration.params.map((parameter) => ({ type: takenAs(programAnalysis, parameter.type), declared: parameter.type, defaultValue: parameter.defaultValue })) })), rivals, explicit, false);
+                return !chosen ? null : "template" in chosen ? made(chosen.template) : declared(chosen.declaration.returnType);
+            }
+            // a free function not yet compiled still declares what it returns, as long as its overloads agree
+            if (definitions.length) {
+                const first = declared(definitions[0].returnType);
+                return first && definitions.every((definition) => sameScalar(declared(definition.returnType), first)) ? first : null;
+            }
+            if (rivals.length) {
+                const chosen = rivals.length > 1 ? context.lowering.chooseOverload(context, call, [], rivals, explicit, false) : { template: rivals[0] };
+                return chosen ? made(chosen.template) : null;
+            }
         }
     }
     // `Owner::method(...)` outside any class body is a static of the struct it names

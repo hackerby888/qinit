@@ -55,7 +55,8 @@ export interface FunctionLoweringServices {
     materializeSelect: typeof import("../calls/qpi").materializeSelect;
     narrowLocalValue: typeof import("../expressions/assignment").narrowLocalValue;
     newValueTmp: typeof import("../expressions/assignment").newValueTmp;
-    pickHelperOverload: typeof import("../calls/library-call").pickHelperOverload;
+    chooseOverload: typeof import("../calls/library-call").chooseOverload;
+    visibleTemplates: typeof import("../calls/library-call").visibleTemplates;
     promoteInfo: typeof import("../expressions/conversions").promoteInfo;
     callNamesObject: typeof import("../expressions/conversions").callNamesObject;
     resolveContainerElem: typeof import("../memory/construction").resolveContainerElem;
@@ -63,7 +64,6 @@ export interface FunctionLoweringServices {
     resolveExpressionAddress: typeof import("../memory/address-resolution").resolveExpressionAddress;
     resolveLvalue: typeof import("../memory/address-resolution").resolveLvalue;
     scalarTypeInfo: typeof import("../expressions/conversions").scalarTypeInfo;
-    selectLibraryFunctionOverload: typeof import("../calls/library-function-compiler").selectLibraryFunctionOverload;
     setLocal: typeof import("../memory/memory-operations").setLocal;
     sourceU128Result: typeof import("../expressions/uint128").sourceU128Result;
     tryInlineStructMethod: typeof import("./inline-struct-methods").tryInlineStructMethod;

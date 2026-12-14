@@ -12,7 +12,7 @@ import { callNamesObject, promoteInfo, scalarTypeInfo, usualConversion } from ".
 import { emitU128, isU128Expr, lowerUint128Expression, sourceU128Result } from "../expressions/uint128";
 import { classOperandType, operatorResultType } from "../expressions/operator-overload";
 import { emitQpiCall, materializeAssetAddress, materializeSelect } from "../calls/qpi";
-import { emitAggHelperCall, emitHelperCall, lookupHelper, pickHelperOverload } from "../calls/library-call";
+import { chooseOverload, emitAggHelperCall, emitHelperCall, lookupHelper, visibleTemplates } from "../calls/library-call";
 import { emitProposalProxyAddr, emitProposalProxyCall, emitProxySiblingCall } from "../calls/proxy";
 import { callCompiled, deduceMethodArgumentType, emitAssetIter, emitContainerCall, emitTemplateContainerCall } from "../calls/containers";
 import { emitAddress } from "../memory/address-emitter";
@@ -20,7 +20,7 @@ import { emitInlineStructMethod, inlineMethodInfo, tryInlineStructMethod } from 
 import { emitCallValueIr } from "../calls/value-call";
 import { emitInterContract } from "../calls/inter-contract";
 import { emitThisCall } from "../calls/this-call";
-import { compileLibraryFunctionInstance, selectLibraryFunctionOverload } from "../calls/library-function-compiler";
+import { compileLibraryFunctionInstance } from "../calls/library-function-compiler";
 import { emitDiscardedExpression, emitIncrementOrDecrement } from "../expressions/discarded-expression";
 import { lowerBinaryExpression } from "../expressions/binary-expression";
 import { emitAssignment, narrowLocalValue, newValueTmp } from "../expressions/assignment";
@@ -86,13 +86,13 @@ export const FUNCTION_LOWERING_SERVICES: FunctionLoweringServices = {
     materializeSelect,
     narrowLocalValue,
     newValueTmp,
-    pickHelperOverload,
+    chooseOverload,
+    visibleTemplates,
     promoteInfo,
     resolveContainerElem,
     resolveExpressionAddress,
     resolveLvalue,
     scalarTypeInfo,
-    selectLibraryFunctionOverload,
     setLocal,
     sourceU128Result,
     tryInlineStructMethod,
