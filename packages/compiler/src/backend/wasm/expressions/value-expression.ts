@@ -373,9 +373,11 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
             return watIr.i64Constant(0);
         }
         case AstKind.ASSIGN: {
-            // Execute assignment-valued expressions before returning their value.
-            context.lowering.emitAssignment(context, expression);
-            return lowerValueExpression(context, expression.left);
+            // the assignment runs, then what it wrote is read; the target is evaluated once for both.
+            return context.lowering.withHeldLvalue(context, expression.left, () => {
+                context.lowering.emitAssignment(context, expression);
+                return lowerValueExpression(context, expression.left);
+            });
         }
         default:
             context.programAnalysis.warn(`unsupported expression '${expression.kind}' as value`, (expression as any).span?.line ?? 0);

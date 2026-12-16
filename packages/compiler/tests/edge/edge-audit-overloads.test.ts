@@ -1787,6 +1787,16 @@ const OPERATOR_TEMPLATES: Rows = {
     "a friend template whose number is named like a constant": [["struct Box { uint64 kept; template <uint64 OverEdgeCount> friend uint64 operator+(const Box& a, const Array<uint64, OverEdgeCount>& b) { uint64 list[OverEdgeCount] = {1, 2, 3, 4}; return a.kept * 100 + list[3] * 10 + OverEdgeCount; } };"], `Box box; box.kept = 5; Array<uint64, 4> wide; ${result("box + wide")}`, 544n, ["constexpr uint64 OverEdgeCount = 2;"]],
 };
 
+// a compound operator is a call like any other: what it hands back is the value of the expression.
+const COMPOUND_VALUES: Rows = {
+    "a compound one on a 128-bit number as a value": [[], `uint128 wide = 5; uint128 other = (wide += 3); ${result("other.low * 100 + wide.low")}`, 808n],
+    "a 128-bit assignment as a value": [[], `uint128 wide = 5; uint128 other = 1; uint128 last = (other = wide); other += 1; ${result("last.low * 100 + other.low")}`, 506n],
+    "a 128-bit compound one, a field read": [[], `uint128 wide = 5; ${result("(wide += 3).low")}`, 8n],
+    "a 128-bit compound one through a call, run once": [["struct Cap { uint128 list[3]; uint64 at; };", "static uint64 bump(uint64& a) { a += 1; return a; }"], `Cap cap; cap.at = 0; cap.list[0] = 1; cap.list[1] = 2; cap.list[2] = 3; uint128 got = (cap.list[bump(cap.at)] += 10); ${result("got.low * 1000 + cap.list[1].low * 10 + cap.at")}`, 12121n],
+    "a compound one on a number through a call, run once": [["struct Cap { uint64 list[3]; uint64 at; };", "static uint64 bump(uint64& a) { a += 1; return a; }"], `Cap cap; cap.at = 0; cap.list[0] = 1; cap.list[1] = 2; cap.list[2] = 3; uint64 got = (cap.list[bump(cap.at)] += 10); ${result("got * 1000 + cap.list[1] * 10 + cap.at")}`, 12121n],
+    "an assignment to a number through a call, run once": [["struct Cap { uint64 list[3]; uint64 at; };", "static uint64 bump(uint64& a) { a += 1; return a; }"], `Cap cap; cap.at = 0; cap.list[0] = 1; cap.list[1] = 2; cap.list[2] = 3; uint64 got = (cap.list[bump(cap.at)] = 10); ${result("got * 1000 + cap.list[1] * 10 + cap.at")}`, 10101n],
+};
+
 // a method that returns a pointer hands back the address the pointer holds, not where the pointer is kept.
 const METHOD_POINTERS: Rows = {
     "a method's pointer read through": [["struct Pen { uint64 kept; Pen* at() { return this; } };"], `Pen pen; pen.kept = 5; pen.at()->kept = 9; ${result("pen.kept + (*pen.at()).kept")}`, 18n],
@@ -1839,6 +1849,7 @@ const TABLES: Record<string, Rows> = {
     "an operator template ranked with the operators of its name": OPERATOR_TEMPLATES,
     "definitions that share a line": ONE_LINE,
     "a call result as an object": REFERENCE_RESULTS,
+    "a compound operator, its result used": COMPOUND_VALUES,
     "a pointer a method returns": METHOD_POINTERS,
 };
 

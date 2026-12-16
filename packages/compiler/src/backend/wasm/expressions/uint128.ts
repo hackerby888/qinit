@@ -9,6 +9,7 @@ import { memberCallReturnType } from "./conversions";
 // Detect uint128 expressions that require 16-byte source-backed operations.
 export function isU128Expr(context: FunctionEmissionContext, expression: Expression): boolean {
     if (expression.kind === AstKind.PAREN) return isU128Expr(context, expression.expression);
+    if (expression.kind === AstKind.ASSIGN) return isU128Expr(context, expression.left);
     if (expression.kind === AstKind.CONSTRUCT) return isUint128(context.programAnalysis, expression.type);
     if (expression.kind === AstKind.C_CAST || expression.kind === AstKind.STATIC_CAST) {
         const type = (expression as any).type;
@@ -92,6 +93,13 @@ export function sourceU128Result(
 // Materialize a uint128 expression into a 16-byte slot (low@0, high@8); arithmetic and comparisons come from platform/uint128.h's own method bodies.
 export function lowerUint128Expression(context: FunctionEmissionContext, expression: Expression): watIr.WatNode {
     if (expression.kind === AstKind.PAREN) return lowerUint128Expression(context, expression.expression);
+    // an assignment is the object it wrote, evaluated once for both.
+    if (expression.kind === AstKind.ASSIGN) {
+        return context.lowering.withHeldLvalue(context, expression.left, () => {
+            context.lowering.emitAssignment(context, expression);
+            return lowerUint128Expression(context, expression.left);
+        });
+    }
     if (expression.kind === AstKind.INITIALIZER_LIST) return builtU128(context, expression.expressions);
     if (expression.kind === AstKind.CONSTRUCT && isUint128(context.programAnalysis, expression.type)) return builtU128(context, expression.callArguments);
     if (expression.kind === AstKind.C_CAST || expression.kind === AstKind.STATIC_CAST) {
