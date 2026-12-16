@@ -1787,6 +1787,13 @@ const OPERATOR_TEMPLATES: Rows = {
     "a friend template whose number is named like a constant": [["struct Box { uint64 kept; template <uint64 OverEdgeCount> friend uint64 operator+(const Box& a, const Array<uint64, OverEdgeCount>& b) { uint64 list[OverEdgeCount] = {1, 2, 3, 4}; return a.kept * 100 + list[3] * 10 + OverEdgeCount; } };"], `Box box; box.kept = 5; Array<uint64, 4> wide; ${result("box + wide")}`, 544n, ["constexpr uint64 OverEdgeCount = 2;"]],
 };
 
+// an operator written outside a class is found for an enum as it is for a class; the built-in comparison of two values of one enum stays beside it ([over.match.oper]).
+const ENUM_OPERATORS: Rows = {
+    "a cast to an enum cuts the value": [["enum class Tone : uint8 { NONE = 0, LOW = 1, MID = 2, HIGH = 4 };"], `uint64 wide = 300; Tone one = static_cast<Tone>(wide); ${result("static_cast<uint64>(static_cast<Tone>(wide)) * 1000 + static_cast<uint64>(one)")}`, 44044n],
+    "a C cast to an enum, signed and plain enums": [["enum class Tone : uint8 { NONE = 0, LOW = 1, MID = 2, HIGH = 4 };", "enum class Low : sint8 { L_ONE = 1 };"], `uint64 wide = 300; ${result("((uint64)(Tone)wide) * 1000 + (static_cast<sint64>(static_cast<Low>(wide + 200)) + 500)")}`, 44488n],
+    "a cast to an alias": [["typedef uint8 Small;"], `uint64 wide = 300; ${result("static_cast<Small>(wide)")}`, 44n],
+};
+
 // a compound operator is a call like any other: what it hands back is the value of the expression.
 const COMPOUND_VALUES: Rows = {
     "a compound one on a 128-bit number as a value": [[], `uint128 wide = 5; uint128 other = (wide += 3); ${result("other.low * 100 + wide.low")}`, 808n],
@@ -1849,6 +1856,7 @@ const TABLES: Record<string, Rows> = {
     "an operator template ranked with the operators of its name": OPERATOR_TEMPLATES,
     "definitions that share a line": ONE_LINE,
     "a call result as an object": REFERENCE_RESULTS,
+    "an operator declared for an enum": ENUM_OPERATORS,
     "a compound operator, its result used": COMPOUND_VALUES,
     "a pointer a method returns": METHOD_POINTERS,
 };

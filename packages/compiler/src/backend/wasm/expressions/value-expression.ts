@@ -13,7 +13,9 @@ import { operatorUse, tryLowerOverloadedOperator } from "./operator-overload";
 // A cast names its target type, which inside an instantiated method can be a template parameter.
 function castTypeName(context: FunctionEmissionContext, type: TypeSpec | undefined): string | undefined {
     if (!type) return undefined;
-    const resolved = context.programAnalysis.substInBindings(type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+    const bound = context.programAnalysis.substInBindings(type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+    // a value is cut to the integer under the enum.
+    const resolved = context.programAnalysis.enumOf(bound) ? context.programAnalysis.scalarStorageType(bound) : bound;
     return resolved.kind === AstKind.NAME ? resolved.name : undefined;
 }
 // a scalar local has no bytes to point at, so `*(T*)&x` is the local's value cut to T; a wider T would read past the variable.
