@@ -43,6 +43,11 @@ export function emitReturnStatement(context: FunctionEmissionContext, statement:
             addr = context.lowering.emitAddress(context, statement.value.left);
         } else {
             addr = context.lowering.emitAddress(context, statement.value);
+            // a number stepped in place: the step runs, and the number is what is returned.
+            if (!addr && statement.value.kind === AstKind.PREFIX_OP) {
+                context.lines.push(`    ${context.lowering.emitDiscardedExpression(context, statement.value)}`);
+                addr = context.lowering.emitAddress(context, statement.value.argument);
+            }
         }
         if (!addr) {
             context.programAnalysis.warn("reference return expression is not addressable", statement.span.line);

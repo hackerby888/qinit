@@ -1,7 +1,8 @@
-import { AstKind, UnsupportedFeature, WatNodeType } from "../../../shared/enums";
-import { narrowCast } from "../memory/memory-operations";
+import { AstKind, Binding, UnsupportedFeature, WatNodeType } from "../../../shared/enums";
+import * as watIr from "../wat-ir";
+import { isSignedScalarType, lowerScalarLoad, narrowCast } from "../memory/memory-operations";
 import { unsignedScalar } from "../expressions/conversions";
-import { FunctionEmissionContext, CompiledHelperMetadata, EMPTY_TEMPLATE_BINDINGS } from "../types";
+import { FunctionEmissionContext, CompiledHelperMetadata, EMPTY_TEMPLATE_BINDINGS, ResolvedAddress } from "../types";
 import { MATH_INTRINSIC_NAMES, isAuthoritativeSymbol, symbolBaseName } from "../abi/tables";
 import type { TypeSpec, Expression, FunctionDecl, Span, StructDecl, FunctionTemplateDecl } from "../../../ast";
 import type { TemplateBindings } from "../../../semantics/types";
@@ -41,6 +42,49 @@ export function helperCallOps(
         .join(" ");
     return { operands, spills };
 }
+/** The address a call hands back when its function returns a reference: the object it names. */
+export function helperReference(context: FunctionEmissionContext, info: CompiledHelperMetadata, callArguments: Expression[]): string {
+    const { operands, spills } = helperCallOps(context, info, callArguments);
+    // a returned reference to a number could name the slot that stands for a local during the call; one to a struct cannot.
+    if (spills.size && !info.retAgg) throw new Error("a returned reference is used while a scalar local is passed by reference to the same call; keep that variable in locals or a struct");
+
+    return callThenWriteBacks(context, `(call ${info.label}${operands ? " " + operands : ""})`, WatNodeType.I32, spills);
+}
+// whether some function of this name hands back a reference or a pointer. Asked before the call is looked up, since looking it up compiles the function.
+function mayHandBackAddress(context: FunctionEmissionContext, name: string): boolean {
+    const programAnalysis = context.programAnalysis;
+    const scope = name.lastIndexOf("::");
+    const owner = scope < 0 ? undefined : programAnalysis.structByName(name.slice(0, scope), context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+    const statics = (owner?.members ?? []).filter((member): member is FunctionDecl | FunctionTemplateDecl => (member.kind === AstKind.FUNCTION || member.kind === AstKind.FUNCTION_TEMPLATE) && member.name === name.slice(scope + 2));
+    // the library's own min and max are no calls here.
+    const outside = MATH_INTRINSIC_NAMES.has(symbolBaseName(name)) ? [] : programAnalysis.namespaceCandidates(name, context.sourceNamespace, context.usingNamespaces).flatMap((key) => [...(programAnalysis.libFnOverloads.get(key) ?? []), ...(programAnalysis.libFnTemplates.get(key) ?? [])]);
+
+    return [...statics, ...outside].some((declaration) => declaration.returnType.kind === AstKind.REFERENCE || declaration.returnType.kind === AstKind.POINTER) || (programAnalysis.helperOverloads.get(name) ?? []).some((helper) => helper.retRef || helper.retType?.kind === AstKind.POINTER);
+}
+/** A call to a function that returns a reference, as the object it names, or a pointer, as the address it holds; null for any other call. */
+export function resolveReferenceCall(context: FunctionEmissionContext, expression: Expression): ResolvedAddress | null {
+    if ((expression.kind !== AstKind.CALL && expression.kind !== AstKind.TEMPLATE_CALL) || expression.callee.kind !== AstKind.IDENTIFIER || !mayHandBackAddress(context, expression.callee.name)) return null;
+    const call = expression as Expression & { kind: AstKind.CALL };
+    const info = lookupHelper(context, call);
+    // a pointer is a value, and what it holds is the address it points at.
+    const pointer = !info?.retRef && info?.retType?.kind === AstKind.POINTER;
+    if (!info?.retType || (!info.retRef && !pointer)) return null;
+    const remembered = context.materializedCalls?.get(expression);
+    if (remembered) return remembered;
+
+    const bindings = context.thisBind ?? EMPTY_TEMPLATE_BINDINGS;
+    const found: ResolvedAddress = {
+        // a question about the call needs no address, so its arguments are not lowered for one.
+        addr: context.asking ? "" : pointer ? `(i32.wrap_i64 ${emitHelperCall(context, call, true)})` : helperReference(context, info, call.callArguments),
+        type: info.retType,
+        size: context.programAnalysis.sizeOfType(info.retType, bindings),
+        layout: context.programAnalysis.layoutOfType(info.retType, bindings),
+        readOnly: info.retRef === Binding.CONST ? `${expression.callee.name} returns a const reference` : undefined,
+        byValue: pointer,
+    };
+    (context.materializedCalls ??= new WeakMap()).set(expression, found);
+    return found;
+}
 // Aggregate-returning helpers allocate destination first, then pass it as the leading $ret arg.
 export function emitAggHelperCall(
     context: FunctionEmissionContext,
@@ -49,6 +93,7 @@ export function emitAggHelperCall(
     },
     info: CompiledHelperMetadata,
 ): string {
+    if (info.retRef) return helperReference(context, info, expression.callArguments);
     const scratchAddress = context.lowering.allocateScratchSlot(context, info.retAgg!);
     const { operands, spills } = helperCallOps(context, info, expression.callArguments);
     context.lines.push(`    ${callThenWriteBacks(context, `(call ${info.label} ${scratchAddress}${operands ? " " + operands : ""})`, WatNodeType.VOID, spills)}`);
@@ -101,6 +146,8 @@ export function lookupHelper(
     },
 ): CompiledHelperMetadata | null {
     if (expression.callee.kind !== AstKind.IDENTIFIER) return null;
+    // a method of the class whose body this is hides every function of its name outside the class.
+    if (context.thisType?.kind === AstKind.TEMPLATE_INSTANCE && context.programAnalysis.hasInstanceMethod(context.thisType.name, expression.callee.name)) return null;
     // Match intrinsic base names before attempting source instantiation.
     const name = expression.callee.name;
     const base = symbolBaseName(name);
@@ -207,6 +254,10 @@ export function lookupHelper(
     }
     return info ?? null;
 }
+/** The number a returned reference names, read where it stands. */
+export function referencedScalar(context: FunctionEmissionContext, info: CompiledHelperMetadata, address: string): watIr.WatNode {
+    return lowerScalarLoad(address, context.programAnalysis.sizeOfType(info.retType!, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS), isSignedScalarType(info.retType, context.programAnalysis));
+}
 export function emitHelperCall(
     context: FunctionEmissionContext,
     expression: Expression & {
@@ -217,8 +268,8 @@ export function emitHelperCall(
     const info = lookupHelper(context, expression);
     if (!info) return null;
     // an aggregate return is materialized for its effects; it has no scalar value to hand back.
-    if (info.retAgg) {
-        if (valueWanted) throw new Error(`aggregate helper ${describeShape(expression.callee)} used as a scalar`);
+    if (info.retAgg && valueWanted) throw new Error(`aggregate helper ${describeShape(expression.callee)} used as a scalar`);
+    if (info.retAgg && !info.retRef) {
         emitAggHelperCall(context, expression, info);
         return "";
     }
@@ -229,10 +280,10 @@ export function emitHelperCall(
             throw new Error(`void helper ${describeShape(expression.callee)} used as a scalar`);
         }
         const unsigned = info.retType ? unsignedScalar(context.programAnalysis.derefType(info.retType)) : true;
-        const widened = info.retWasmType === WatNodeType.I32 ? `(${unsigned ? "i64.extend_i32_u" : "i64.extend_i32_s"} ${call})` : call;
+        const widened = info.retRef ? watIr.serializeWatNode(referencedScalar(context, info, call)) : info.retWasmType === WatNodeType.I32 ? `(${unsigned ? "i64.extend_i32_u" : "i64.extend_i32_s"} ${call})` : call;
 
         return spills.size ? aheadOfExpression(context, callThenWriteBacks(context, widened, WatNodeType.I64, spills)) : widened;
     }
-    context.lines.push(`    ${callThenWriteBacks(context, info.retIsValue ? `(drop ${call})` : call, WatNodeType.VOID, spills)}`);
+    context.lines.push(`    ${callThenWriteBacks(context, info.retIsValue || info.retRef ? `(drop ${call})` : call, WatNodeType.VOID, spills)}`);
     return "";
 }

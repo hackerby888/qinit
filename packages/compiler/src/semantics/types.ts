@@ -1,4 +1,4 @@
-import { WatNodeType, type WatValueType } from "../shared/enums";
+import { type Binding, WatNodeType, type WatValueType } from "../shared/enums";
 import type { TypeSpec, Expression, Declaration, StructDecl, TemplateParam, FunctionTemplateDecl } from "../ast";
 
 export interface ClassTemplate {
@@ -105,6 +105,7 @@ export interface CompiledHelperMetadata {
     retIsValue: boolean; // returns a scalar i64 (vs void)
     retWasmType?: WatValueType; // imported scalar ABI; ordinary helpers use i64
     retAgg?: number; // returns an aggregate (id/struct) by value — its size; ABI prepends a $ret dest-address param
+    retRef?: Binding; // returns a reference: the call hands back the i32 address of the object, which is const or not
     retType?: TypeSpec; // declared return type — drives conversions and aggregate-temporary member lookup
     sourceNamespace?: string; // lexical namespace/owner used to resolve unqualified sibling helpers
     usingNamespaces?: string[]; // using-directives visible at the helper definition

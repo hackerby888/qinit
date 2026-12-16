@@ -40,6 +40,8 @@ export class Validator {
     structFields = new Map<string, Map<string, TypeSpec>>();
     currentTypes = new Map<string, TypeSpec>();
     currentMemberFns = new Map<string, FnSig>();
+    // the function names of the unit, true when some body of the name returns a reference that can write.
+    referenceReturns: ReadonlyMap<string, boolean> = new Map();
     // the template parameters in scope where the check stands, class template outside and function template inside.
     templateParameters: ReadonlySet<string> = new Set();
     isDependentType(type: TypeSpec): boolean {

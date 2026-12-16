@@ -1,5 +1,5 @@
 import { AstKind, WatNodeType, type WatValueType } from "../../../shared/enums";
-import { declaredConst, takenAs, writesThroughAParameter } from "../memory/reference-arguments";
+import { declaredConst, returnedBinding, takenAs, writesThroughAParameter } from "../memory/reference-arguments";
 import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { firstInfidelitySince } from "../../../semantics/analysis-diagnostics";
 import { emitHelperFunction } from "../functions/function-emitter";
@@ -65,6 +65,7 @@ export function compileLibraryFunction(
         params,
         retIsValue,
         retAgg,
+        retRef: returnedBinding(programAnalysis, fn.returnType, programAnalysis.derefType(fn.returnType)),
         retType: programAnalysis.derefType(fn.returnType),
         sourceNamespace: nameSep >= 0 ? resolvedKey.slice(0, nameSep) : undefined,
         usingNamespaces: lookup.usingNamespaces,
@@ -177,6 +178,7 @@ export function compileLibraryFunctionInstance(
         params,
         retIsValue,
         retAgg,
+        retRef: returnedBinding(programAnalysis, def.returnType, retT),
         retType: retT,
         sourceNamespace: sourceSep >= 0 ? sourceKey.slice(0, sourceSep) : undefined,
         usingNamespaces: lookup.usingNamespaces,

@@ -126,7 +126,8 @@ export function emitAddress(context: FunctionEmissionContext, expression: Expres
             const branchAddress = context.lowering.allocateTemporaryLocalName(context);
             const taken = watIr.operation("i64.ne", watIr.i64Constant(0), context.lowering.lowerValueExpression(context, expression.condition));
             const set = (address: string) => `    ${context.lowering.setLocal(context, branchAddress, addrIr(address))}`;
-            if (then.lines.length || otherwise.lines.length) context.lines.push(`    (if ${watIr.serializeWatNode(taken)} (then`, ...then.lines, set(then.address), "    ) (else", ...otherwise.lines, set(otherwise.address), "    ))");
+            const runs = (side: { address: string | null; lines: string[] }) => side.lines.length > 0 || !!side.address?.includes("(call");
+            if (runs(then) || runs(otherwise)) context.lines.push(`    (if ${watIr.serializeWatNode(taken)} (then`, ...then.lines, set(then.address), "    ) (else", ...otherwise.lines, set(otherwise.address), "    ))");
             else context.lines.push(`    ${context.lowering.setLocal(context, branchAddress, watIr.selectValue(addrIr(then.address), addrIr(otherwise.address), taken))}`);
             return `(local.get $${branchAddress})`;
         }
@@ -188,7 +189,7 @@ export function emitAddress(context: FunctionEmissionContext, expression: Expres
                 const declaration = owner.struct.members.find(
                     (member): member is FunctionDecl => member.kind === AstKind.FUNCTION && member.name === method && member.isStatic && !!member.body,
                 );
-                if (declaration && context.programAnalysis.isAggregateType(context.programAnalysis.derefType(declaration.returnType))) {
+                if (declaration && declaration.returnType.kind !== AstKind.REFERENCE && context.programAnalysis.isAggregateType(context.programAnalysis.derefType(declaration.returnType))) {
                     const concreteOwner = owner.type.kind === AstKind.NAME ? owner.type.name : owner.struct.name;
                     const target: TypeSpec & {
                         kind: AstKind.TEMPLATE_INSTANCE;

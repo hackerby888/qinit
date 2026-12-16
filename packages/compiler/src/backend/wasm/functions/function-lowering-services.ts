@@ -10,9 +10,9 @@ import { allocateTemporaryLocalName, bindPrivateCopies, emitArrayInitializer, em
 import { askOnly, inspectExpressionAddress, resolveExpressionAddress, resolveLvalue, withHeldLvalue } from "../memory/address-resolution";
 import { callNamesObject, promoteInfo, scalarTypeInfo, usualConversion } from "../expressions/conversions";
 import { emitU128, isU128Expr, lowerUint128Expression, sourceU128Result } from "../expressions/uint128";
-import { classOperandType, operatorResultType } from "../expressions/operator-overload";
+import { classOperandType, operatorBinding, operatorResultType } from "../expressions/operator-overload";
 import { emitQpiCall, materializeAssetAddress, materializeSelect } from "../calls/qpi";
-import { chooseOverload, emitAggHelperCall, emitHelperCall, lookupHelper, visibleTemplates } from "../calls/library-call";
+import { chooseOverload, emitAggHelperCall, emitHelperCall, lookupHelper, resolveReferenceCall, visibleTemplates } from "../calls/library-call";
 import { emitProposalProxyAddr, emitProposalProxyCall, emitProxySiblingCall } from "../calls/proxy";
 import { callCompiled, deduceMethodArgumentType, emitAssetIter, emitContainerCall, emitTemplateContainerCall } from "../calls/containers";
 import { emitAddress } from "../memory/address-emitter";
@@ -79,6 +79,8 @@ export const FUNCTION_LOWERING_SERVICES: FunctionLoweringServices = {
     classOperandType,
     operatorResultType,
     lookupHelper,
+    operatorBinding,
+    resolveReferenceCall,
     lowerBinaryExpression,
     lowerUint128Expression,
     lowerValueExpression,

@@ -46,7 +46,7 @@ export function memberCallReturnType(context: FunctionEmissionContext, expressio
     return methodReturnType(context.programAnalysis, calleeObjectType, expression.callee.member, expression.callArguments.length, argumentsOf(context, expression));
 }
 // what picks one of several bodies for a call: its argument types, and the template arguments it spelled out.
-interface CallArguments {
+export interface CallArguments {
     types: () => Array<TypeSpec | null>;
     explicit: TypeSpec[];
     // how each argument stands to be bound, and whether the object the method is called on is const.
@@ -107,13 +107,18 @@ function methodDefinition(
     };
     return { owner, resolved: programAnalysis.resolveSourceMethodDefinition(owner, ownerArguments, method, argumentCount, choose), split };
 }
-/** Whether a method call hands back a reference: the value it gives is an object that is there already. */
+/** The return type of `ownerType::method` as it is written, so a reference is told from a value. */
+export function declaredMethodReturn(programAnalysis: ProgramAnalysis, owner: TypeSpec | null | undefined, method: string, argumentCount: number, given: CallArguments): TypeSpec | null {
+    return methodDefinition(programAnalysis, owner, method, argumentCount, given)?.resolved?.definition.returnType ?? null;
+}
+/** Whether a call or an operator hands back a reference: the value it gives is an object that is there already. */
 export function callNamesObject(context: FunctionEmissionContext, expression: Expression): boolean {
-    if (expression.kind !== AstKind.CALL && expression.kind !== AstKind.TEMPLATE_CALL) return false;
+    if (expression.kind !== AstKind.CALL && expression.kind !== AstKind.TEMPLATE_CALL) return context.lowering.operatorBinding(context, expression) !== null;
+    if (expression.callee.kind === AstKind.IDENTIFIER) return context.lowering.askOnly(context, () => context.lowering.resolveReferenceCall(context, expression))?.byValue === false;
     // a sibling called by its bare name gives no class object yet, so only `object.method()` is asked.
     if (expression.callee.kind !== AstKind.MEMBER_ACCESS) return false;
     const owner = context.lowering.inspectExpressionAddress(context, expression.callee.object)?.type;
-    return methodDefinition(context.programAnalysis, owner, expression.callee.member, expression.callArguments.length, argumentsOf(context, expression))?.resolved?.definition.returnType.kind === AstKind.REFERENCE;
+    return declaredMethodReturn(context.programAnalysis, owner, expression.callee.member, expression.callArguments.length, argumentsOf(context, expression))?.kind === AstKind.REFERENCE;
 }
 // the declared return type of `ownerType::method`, wherever the owner came from: an object, the enclosing class, or a bound template parameter.
 export function methodReturnType(programAnalysis: ProgramAnalysis, declaredOwner: TypeSpec | null | undefined, method: string, argumentCount?: number, given?: CallArguments): TypeSpec | null {

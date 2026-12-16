@@ -359,8 +359,9 @@ function resolveDeclaredAddress(context: FunctionEmissionContext, expression: Ex
         const ce = context.lowering.resolveContainerElem(context, expression);
         if (ce) return ce;
         // Inline reference-returning struct methods as addressable calls.
-        return context.lowering.tryInlineStructMethod(context, expression);
+        return context.lowering.resolveReferenceCall(context, expression) ?? context.lowering.tryInlineStructMethod(context, expression);
     }
+    if (expression.kind === AstKind.TEMPLATE_CALL) return context.lowering.resolveReferenceCall(context, expression);
     // member access: resolve the object, then index its field
     if (expression.kind === AstKind.MEMBER_ACCESS) {
         let parent = resolveExpressionAddress(context, expression.object);
@@ -469,7 +470,10 @@ export function askOnly<Answer>(context: FunctionEmissionContext, question: () =
     const emitted = context.lines.length;
     const declared = context.localVars.size;
     const remembered = context.materializedCalls;
+    const asking = context.asking;
     const asked = new WeakMap<object, ResolvedAddress>();
+
+    context.asking = true;
 
     context.materializedCalls = { get: (call) => asked.get(call) ?? remembered?.get(call), set: (call, address) => asked.set(call, address) };
 
@@ -478,6 +482,7 @@ export function askOnly<Answer>(context: FunctionEmissionContext, question: () =
     } finally {
         context.lines.length = emitted;
         context.materializedCalls = remembered;
+        context.asking = asking;
         // the locals it declared go with the lines that set them. Their names are not handed out again, so a line that outlived the ask names a local that does not exist.
         if (context.localVars.size > declared) for (const name of [...context.localVars.keys()].slice(declared)) context.localVars.delete(name);
     }

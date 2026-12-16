@@ -55,10 +55,15 @@ export function bindingOf(context: FunctionEmissionContext, expression: Expressi
         return context.localVars.get(expression.name)?.type?.kind === AstKind.CONST || context.params?.get(expression.name)?.readOnly ? Binding.CONST : Binding.OBJECT;
     }
 
-    const named = expression.kind === AstKind.IDENTIFIER || expression.kind === AstKind.MEMBER_ACCESS || expression.kind === AstKind.SUBSCRIPT || (expression.kind === AstKind.UNARY_OP && expression.operator === UnaryOp.DEREFERENCE) || context.lowering.callNamesObject(context, expression);
+    const operator = context.lowering.operatorBinding(context, expression);
+    if (operator) return operator;
+
+    // a call by name answers for itself: an object when the function returns a reference, nothing or a pointer when it returns a value.
+    const byName = (expression.kind === AstKind.CALL || expression.kind === AstKind.TEMPLATE_CALL) && expression.callee.kind === AstKind.IDENTIFIER;
+    const named = byName || expression.kind === AstKind.IDENTIFIER || expression.kind === AstKind.MEMBER_ACCESS || expression.kind === AstKind.SUBSCRIPT || (expression.kind === AstKind.UNARY_OP && expression.operator === UnaryOp.DEREFERENCE) || context.lowering.callNamesObject(context, expression);
     const found = named ? context.lowering.inspectExpressionAddress(context, expression) : null;
 
-    return !found ? Binding.VALUE : found.readOnly ? Binding.CONST : Binding.OBJECT;
+    return !found || (byName && found.byValue) ? Binding.VALUE : found.readOnly ? Binding.CONST : Binding.OBJECT;
 }
 
 /** The address a resolved pointer-valued expression points at. A pointer kept in memory is read from where it is kept; a pointer by value, an array or the address of an object is that address already. */
@@ -253,6 +258,14 @@ export function takenAs(programAnalysis: ProgramAnalysis, declared: TypeSpec): T
     return declared.kind === AstKind.REFERENCE && referent.kind === AstKind.POINTER ? { kind: AstKind.REFERENCE, referentType: referent } : referent;
 }
 
+/** What a function's result names when it returns a reference: the object itself, const or not. Undefined for a value, and for a reference to a const number, which is read as one, as such a parameter is. */
+export function returnedBinding(programAnalysis: ProgramAnalysis, declared: TypeSpec, result: TypeSpec): Binding | undefined {
+    if (declared.kind !== AstKind.REFERENCE) return undefined;
+    if (declared.referentType.kind !== AstKind.CONST) return Binding.OBJECT;
+
+    return programAnalysis.isAggregateType(result) ? Binding.CONST : undefined;
+}
+
 /** Where the pointer an argument names is kept, for a parameter that takes the pointer by reference. */
 export function pointerKeptAt(context: FunctionEmissionContext, argument: Expression, spills: ReferenceSpills | undefined): string {
     const variable = pointerVariable(context, argument);
@@ -284,7 +297,7 @@ export function pointerKeptAt(context: FunctionEmissionContext, argument: Expres
     return watIr.serializeWatNode(slot);
 }
 
-// one expression, so it runs where the caller places it and nowhere when the caller only asked for a type.
+// one expression, so it runs where the caller places it and nowhere when the caller only asked for a type. An address runs ahead instead: it can be an operand of a call that passes the same local.
 export function callThenWriteBacks(context: FunctionEmissionContext, call: string, result: WatNodeType, spills: ReferenceSpills): string {
     if (spills.size === 0) return call;
 
@@ -293,7 +306,13 @@ export function callThenWriteBacks(context: FunctionEmissionContext, call: strin
 
     if (result === WatNodeType.VOID) return `(block ${before} ${call} ${after})`;
 
-    const held = result === WatNodeType.I32 ? context.lowering.allocateTemporaryLocalName(context) : context.lowering.newValueTmp(context);
+    if (result === WatNodeType.I32) {
+        const address = context.lowering.allocateTemporaryLocalName(context);
+        context.lines.push(`    (block ${before} (local.set $${address} ${call}) ${after})`);
+        return `(local.get $${address})`;
+    }
+
+    const held = context.lowering.newValueTmp(context);
 
     return `(block (result ${result}) ${before} (local.set $${held} ${call}) ${after} (local.get $${held}))`;
 }

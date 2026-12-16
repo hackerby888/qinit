@@ -1,4 +1,5 @@
 import type { FunctionLoweringServices } from "./functions/function-lowering-contract";
+import type { ChosenOperator } from "./expressions/operator-overload";
 import type { ProgramAnalysis } from "../../semantics/program-analysis";
 import type { Expression, TypeSpec } from "../../ast";
 import type { StructLayout, TemplateBindings } from "../../semantics/types";
@@ -63,6 +64,8 @@ export interface FunctionEmissionContext {
     inlineReturnLabel?: string; // block used to implement return from an inlined ordinary struct method
     heldLvalues?: Map<Expression, ResolvedAddress>; // the operand of a compound assignment or an increment while it is lowered: resolved once, reused by every read of it
     materializedCalls?: Pick<WeakMap<object, ResolvedAddress>, "get" | "set">; // side-effecting aggregate calls are evaluated once per AST expression
+    chosenOperators?: Map<Expression, ChosenOperator>; // by left operand: the operators chosen while one question is answered
+    asking?: boolean; // a question is being answered (askOnly): nothing lowered now is kept
     proxyClass?: string; // emitting a ProposalVoting proxy method (qpi(pv).m()): the proxy class for sibling resolution
     sourceNamespace?: string; // lexical namespace/owner for unqualified free/static helper calls
     usingNamespaces?: string[]; // using-directives visible at the current function definition

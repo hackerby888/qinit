@@ -1,6 +1,7 @@
 import { AstKind, BinaryOp, UnaryOp } from "../../shared/enums";
 import type { Expression, TypeSpec } from "../../ast";
 import { unwrapType, isConstType, isZeroLiteral, isLiteral, typeKey } from "./validation-helpers";
+import { calledName } from "./supplemental-validation";
 import type { Validator } from "./validator";
 import type { FnSig } from "./validator-context";
 
@@ -285,12 +286,16 @@ export function isWritableReferenceArgument(
 ): boolean {
     // `(x)` names x, as it does to clang.
     if (argument.kind === AstKind.PAREN) return isWritableReferenceArgument(validator, argument.expression, constParams, lookup);
+    if (argument.kind === AstKind.TERNARY) return [argument.then, argument.else_].every((arm) => isWritableReferenceArgument(validator, arm, constParams, lookup));
     if (validator.isReadonlyStateExpression(argument)) return false;
     if (argument.kind === AstKind.IDENTIFIER) {
         const local = lookup(argument.name);
         if (local?.const || (!local && constParams.has(argument.name))) return false;
         return true;
     }
+    // a call or an operator is an object to write to when its function returns a reference to one.
+    const called = calledName(argument);
+    if (called) return validator.referenceReturns.get(called) === true;
     return (
         argument.kind === AstKind.MEMBER_ACCESS ||
         argument.kind === AstKind.SUBSCRIPT ||

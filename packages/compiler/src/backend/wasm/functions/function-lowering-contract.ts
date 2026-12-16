@@ -48,6 +48,8 @@ export interface FunctionLoweringServices {
     isU128Expr: typeof import("../expressions/uint128").isU128Expr;
     classOperandType: typeof import("../expressions/operator-overload").classOperandType;
     lookupHelper: typeof import("../calls/library-call").lookupHelper;
+    operatorBinding: typeof import("../expressions/operator-overload").operatorBinding;
+    resolveReferenceCall: typeof import("../calls/library-call").resolveReferenceCall;
     lowerBinaryExpression: typeof import("../expressions/binary-expression").lowerBinaryExpression;
     lowerUint128Expression: typeof import("../expressions/uint128").lowerUint128Expression;
     lowerValueExpression: typeof import("../expressions/value-expression").lowerValueExpression;

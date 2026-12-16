@@ -1,5 +1,5 @@
 import { AstKind, WatNodeType, type WatValueType } from "../../../shared/enums";
-import { declaredConst, takenAs, writesThroughAParameter } from "../memory/reference-arguments";
+import { declaredConst, returnedBinding, takenAs, writesThroughAParameter } from "../memory/reference-arguments";
 import type { ProgramAnalysis } from "../../../semantics/program-analysis";
 import type { FunctionDecl, StructDecl } from "../../../ast";
 import type { CompiledHelperMetadata } from "../types";
@@ -121,6 +121,7 @@ function registerHelperFunction(programAnalysis: ProgramAnalysis, declaration: F
         params: parameters,
         retIsValue: !returnsVoid && !aggregateReturnSize,
         retAgg: aggregateReturnSize,
+        retRef: returnedBinding(programAnalysis, declaration.returnType, programAnalysis.derefType(declaration.returnType)),
         retType: returnsVoid ? undefined : programAnalysis.derefType(declaration.returnType),
         sourceNamespace: namespaceContext.sourceNamespace,
         usingNamespaces: namespaceContext.usingNamespaces,

@@ -144,6 +144,7 @@ export function emitHelperFunction(
         loopCount: 0,
         params: new Map(),
         retIsValue: info.retIsValue,
+        retIsAddr: !!info.retRef,
         retTypeName: info.retType?.kind === AstKind.NAME ? info.retType.name : undefined,
         // For an instantiated template free fn the body resolves T/L through these bindings (e.g. `L`→4).
         thisBind: bind,
@@ -152,9 +153,10 @@ export function emitHelperFunction(
         lowering: getFunctionLoweringServices(),
     };
     // An aggregate-returning helper (`id liquidityPov(...)`) gets a leading $ret destination-address param; `return e` copies the 32/N-byte value there.
-    if (info.retAgg) {
+    const retAgg = info.retRef ? undefined : info.retAgg;
+    if (retAgg) {
         context.retAddr = "(local.get $__qinit_ret)";
-        context.retAggSize = info.retAgg;
+        context.retAggSize = retAgg;
         context.retType = info.retType;
     }
     for (const parameter of info.params)
@@ -166,13 +168,13 @@ export function emitHelperFunction(
         });
     if (fn.body) context.lowering.collectFunctionLocals(fn.body, context);
     bindPrivateCopies(context, info.params.filter((parameter) => parameter.byValAgg).map((parameter) => parameter.name), bind ?? EMPTY_TEMPLATE_BINDINGS);
-    const retParam = info.retAgg ? "(param $__qinit_ret i32) " : "";
+    const retParam = retAgg ? "(param $__qinit_ret i32) " : "";
     const paramDecls = info.params.map((parameter) => `(param $${parameter.name} ${parameter.wasmType})`).join(" ");
-    const result = info.retIsValue ? " (result i64)" : "";
+    const result = info.retRef ? " (result i32)" : info.retIsValue ? " (result i64)" : "";
     const header = `  (func ${info.label} ${retParam}${paramDecls}${result}`.replace(/\s+\)/, ")");
     if (fn.body) context.lowering.emitStatement(context, fn.body);
     const localDecls = [...context.localVars.entries()].map(([localName, localMetadata]) => `    (local $${localName} ${localMetadata.wasmType})`);
     // A value helper needs a fallthrough result for control paths that do not hit a return.
-    const tail = info.retIsValue ? ["    (i64.const 0)"] : [];
+    const tail = info.retRef ? ["    (i32.const 0)"] : info.retIsValue ? ["    (i64.const 0)"] : [];
     return [header, ...localDecls, ...context.lines, ...tail, "  )"].join("\n");
 }
