@@ -214,7 +214,7 @@ export interface ScalarLeaves {
     programAnalysis: ProgramAnalysis;
     leafInfo(expression: Expression): ScalarInfo | null;
     callInfo(expression: Expression): ScalarInfo | null;
-    /** what an operator a class declares hands back for this expression; asked only when an operand is no number. */
+    /** what a declared operator hands back for this expression; asked only when an operand is of a class or an enum. */
     operatorInfo?(expression: Expression): ScalarInfo | null;
     untypedOperand(expression: Expression): ScalarInfo | null;
 }
@@ -278,8 +278,8 @@ export function scalarInfoOf(expression: Expression, leaves: ScalarLeaves): Scal
         case AstKind.BINARY_OP: {
             const left = scalarInfoOf(expression.left, leaves);
             const right = scalarInfoOf(expression.right, leaves);
-            // an operand that is no number makes the operator a function its class declares, and the type is that function's.
-            const declared = left && right ? null : leaves.operatorInfo?.(expression);
+            // an operand of a class or an enum makes the operator a function declared for it, and the type is that function's.
+            const declared = left && right && !left.own && !right.own ? null : leaves.operatorInfo?.(expression);
             if (declared) return declared;
             if (ARITHMETIC_OPERATORS.includes(expression.operator)) return commonInfo(promoted(left, expression.left, leaves), promoted(right, expression.right, leaves));
             if (expression.operator === BinaryOp.SHIFT_LEFT || expression.operator === BinaryOp.SHIFT_RIGHT) return promoted(left, expression.left, leaves);
@@ -292,7 +292,7 @@ export function scalarInfoOf(expression: Expression, leaves: ScalarLeaves): Scal
             return usualConversionOf(expression.then, expression.else_, leaves);
         case AstKind.UNARY_OP: {
             const operand = scalarInfoOf(expression.argument, leaves);
-            const declared = operand ? null : leaves.operatorInfo?.(expression);
+            const declared = operand && !operand.own ? null : leaves.operatorInfo?.(expression);
             if (declared) return declared;
             if (expression.operator === UnaryOp.MINUS || expression.operator === UnaryOp.BITWISE_NOT || expression.operator === UnaryOp.PLUS)
                 return promoted(operand, expression.argument, leaves);
@@ -303,11 +303,15 @@ export function scalarInfoOf(expression: Expression, leaves: ScalarLeaves): Scal
         }
         // ++x / x++ yield the operand's own type (no promotion).
         case AstKind.PREFIX_OP:
-        case AstKind.POSTFIX_OP:
-            return scalarInfoOf(expression.argument, leaves) ?? leaves.operatorInfo?.(expression) ?? null;
+        case AstKind.POSTFIX_OP: {
+            const operand = scalarInfoOf(expression.argument, leaves);
+            return (operand && !operand.own ? null : leaves.operatorInfo?.(expression)) ?? operand;
+        }
         // an assignment used as a value is its left operand, as in `while ((i = next(i)) >= 0)`.
-        case AstKind.ASSIGN:
-            return scalarInfoOf(expression.left, leaves);
+        case AstKind.ASSIGN: {
+            const target = scalarInfoOf(expression.left, leaves);
+            return (target && !target.own ? null : leaves.operatorInfo?.(expression)) ?? target;
+        }
         case AstKind.CALL:
         case AstKind.TEMPLATE_CALL: {
             // Preserve the deduced scalar type of QPI safe-math calls.

@@ -81,12 +81,12 @@ export function emitDiscardedExpression(context: FunctionEmissionContext, expres
         }
         return "";
     }
-    // `&&` and `||` are left to the branch below: asking their right side for a class could lower it where it must not run.
+    // a class may reach the built-in `&&` and `||` as a bool.
     const shortCircuits = expression.kind === AstKind.BINARY_OP && (expression.operator === BinaryOp.LOGICAL_AND || expression.operator === BinaryOp.LOGICAL_OR);
-    const use = (expression.kind === AstKind.BINARY_OP && !shortCircuits) || expression.kind === AstKind.UNARY_OP ? operatorUse(expression) : null;
+    const use = expression.kind === AstKind.BINARY_OP || expression.kind === AstKind.UNARY_OP ? operatorUse(expression) : null;
     if (use && emitOverloadedOperatorStatement(context, use.name, use.operands)) return "";
     // a class has no operator but the ones declared for it: a use none of them takes is an error, not a statement that does nothing.
-    const stranded = use?.operands.find((operand) => classOperandName(context, operand) !== null && !isM256Operand(context, operand));
+    const stranded = shortCircuits ? undefined : use?.operands.find((operand) => classOperandName(context, operand) !== null && !isM256Operand(context, operand));
     if (stranded) {
         context.programAnalysis.error(`no viable ${use!.name} for '${classOperandName(context, stranded)}'`, stranded.span);
         return "";

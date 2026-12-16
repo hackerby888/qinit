@@ -480,6 +480,7 @@ export function collectEnum(
     }
     const enumType: TypeSpec = type.underlyingType ?? { kind: AstKind.NAME, name: "sint32" };
     const owner: TypeSpec | null = type.name ? { kind: AstKind.NAME, name: `${scopePrefix}${type.name}` } : null;
+    const keys: string[] = [];
     let next = 0n;
     for (const member of type.members) {
         const numericValue = member.value ? programAnalysis.evalConstBig(member.value, EMPTY_TEMPLATE_BINDINGS) : next;
@@ -497,11 +498,13 @@ export function collectEnum(
             programAnalysis.constexprType.delete(key);
             programAnalysis.enumConst.set(key, programAnalysis.normalizeConst(numericValue, enumType));
             programAnalysis.enumConstType.set(key, enumType);
-            if (owner) programAnalysis.enumOwner.set(key, owner);
-            else programAnalysis.enumOwner.delete(key);
+            programAnalysis.enumOwner.delete(key);
             programAnalysis.constCache.delete(key);
+            keys.push(key);
         }
     }
+    // inside its own braces an enumerator is still a number.
+    if (owner) for (const key of keys) programAnalysis.enumOwner.set(key, owner);
 }
 
 /** The type a typedef names, seen from the alias's own scope: `typedef Rec Alias` inside Beta means Beta's Rec, so every unqualified name is re-pointed. */

@@ -6,7 +6,7 @@ import type { FunctionEmissionContext, ResolvedAddress } from "../types";
 import { tryEmitAggregateAssignment } from "./aggregate-assignment";
 import type { AssignmentExpression } from "./assignment-types";
 import { tryEmitScalarAssignment } from "./scalar-assignment";
-import { tryEmitOverloadedAssignment } from "./overloaded-assignment";
+import { tryEmitFreeCompoundAssignment, tryEmitOverloadedAssignment } from "./overloaded-assignment";
 import { tryEmitUint128Assignment } from "./uint128-assignment";
 
 import { compoundToBinary } from "./assignment-helpers";
@@ -33,6 +33,10 @@ function tryEmitPointerAssignment(context: FunctionEmissionContext, expression: 
 }
 
 export function emitAssignment(context: FunctionEmissionContext, expression: AssignmentExpression): void {
+    if (tryEmitFreeCompoundAssignment(context, expression)) {
+        return;
+    }
+
     // `a op= b` reads `a` and writes it, and C++ evaluates it once for both.
     if (expression.operator !== AssignOp.ASSIGN) {
         context.lowering.withHeldLvalue(context, expression.left, (target) => emitAssignmentTo(context, expression, target));

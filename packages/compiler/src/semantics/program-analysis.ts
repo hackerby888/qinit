@@ -169,6 +169,9 @@ export class ProgramAnalysis {
     enumOf(type: TypeSpec): { name: string; scoped: boolean } | null {
         return constantEvaluator.enumOf(this, type);
     }
+    enumDeclarers(enumName: string): StructDecl[] {
+        return constantEvaluator.enumDeclarers(this, enumName);
+    }
     normalizeConst(value: bigint, type: TypeSpec): bigint {
         return constantEvaluator.normalizeConst(this, value, type);
     }

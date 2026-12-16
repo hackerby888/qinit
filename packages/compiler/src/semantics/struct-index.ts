@@ -62,6 +62,14 @@ export function collectNested(programAnalysis: ProgramAnalysis, contract: Struct
             programAnalysis.registerLibFnTemplate((member as FunctionTemplateDecl).name, member as FunctionTemplateDecl);
         }
     }
+
+    // an enum inside a struct is looked up by its bare name too, so it is known only where no other enum has that name.
+    const inside = [...programAnalysis.nested].flatMap(([name, declaration]) => declaration.members.flatMap((member) => (member.kind === AstKind.ENUM && member.name ? [{ name, member }] : [])));
+
+    for (const { name, member } of inside) {
+        if (programAnalysis.enumNames.has(member.name!) || inside.some((other) => other.member !== member && other.member.name === member.name)) continue;
+        programAnalysis.collectEnum(member, `${name}::`, BareNamePolicy.SKIP);
+    }
 }
 
 // a function of this struct or of a struct inside it.

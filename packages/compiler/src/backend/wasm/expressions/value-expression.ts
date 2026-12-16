@@ -375,6 +375,9 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
             return watIr.i64Constant(0);
         }
         case AstKind.ASSIGN: {
+            const use = operatorUse(expression);
+            const overloaded = use && tryLowerOverloadedOperator(context, use.name, expression.left, expression.right);
+            if (overloaded) return overloaded;
             // the assignment runs, then what it wrote is read; the target is evaluated once for both.
             return context.lowering.withHeldLvalue(context, expression.left, () => {
                 context.lowering.emitAssignment(context, expression);

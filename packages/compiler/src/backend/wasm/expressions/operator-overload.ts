@@ -1,5 +1,5 @@
-import { AstKind, Binding, UnaryOp, UnsupportedFeature, WatNodeType } from "../../../shared/enums";
-import type { Expression, FunctionDecl, FunctionTemplateDecl, StructDecl, TypeSpec } from "../../../ast";
+import { AssignOp, AstKind, Binding, UnaryOp, UnsupportedFeature, WatNodeType } from "../../../shared/enums";
+import type { Expression, Declaration, FunctionDecl, FunctionTemplateDecl, StructDecl, TypeSpec } from "../../../ast";
 import * as watIr from "../wat-ir";
 import { EMPTY_TEMPLATE_BINDINGS, type CompiledHelperMetadata, type FunctionEmissionContext } from "../types";
 import type { ProgramAnalysis } from "../../../semantics/program-analysis";
@@ -8,8 +8,8 @@ import { addrIr, isSignedScalarType, lowerScalarLoad, narrowCastIr } from "../me
 import { aheadOfExpression, bindingOf, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
 import { compileLibraryFunction } from "../calls/library-function-compiler";
 import { helperCallOps, helperReference, referencedScalar, templateOverloads } from "../calls/library-call";
-import { rankOverloads, type OverloadCandidate } from "../calls/overload-ranking";
-import { declaredMethodReturn, methodReturnType, type CallArguments } from "./conversions";
+import { CONVERSION_RANK, conversionRank, rankOverloads, type OverloadCandidate } from "../calls/overload-ranking";
+import { declaredMethodReturn, methodReturnType, scalarStorageInfo, type CallArguments } from "./conversions";
 import { unsupportedError } from "../../../semantics/unsupported";
 
 // C++ resolves every operator through overload resolution, so the lowering asks the type what it declared: members first, then non-members at namespace scope.
@@ -118,9 +118,9 @@ function isM256Class(name: string | null): boolean {
 
 type ClassType = TypeSpec & { kind: AstKind.NAME | AstKind.TEMPLATE_INSTANCE };
 
-/** The operator an expression spells, and its operands: `a + b`, `-a`, `++a`, and `a++`, which names the form that takes an int. */
+/** The operator an expression spells, and its operands: `a + b`, `a += b`, `-a`, `++a`, and `a++`, which names the form that takes an int. */
 export function operatorUse(expression: Expression): { name: string; operands: Expression[] } | null {
-    if (expression.kind === AstKind.BINARY_OP) return { name: `operator${expression.operator}`, operands: [expression.left, expression.right] };
+    if (expression.kind === AstKind.BINARY_OP || (expression.kind === AstKind.ASSIGN && expression.operator !== AssignOp.ASSIGN)) return { name: `operator${expression.operator}`, operands: [expression.left, expression.right] };
     // `this` is a pointer, so `*this` is never the class's own `operator*`.
     if (expression.kind === AstKind.UNARY_OP && expression.operator !== UnaryOp.ADDRESS_OF && expression.argument.kind !== AstKind.THIS) return { name: `operator${expression.operator}`, operands: [expression.argument] };
     if (expression.kind === AstKind.PREFIX_OP) return { name: `operator${expression.operator}`, operands: [expression.argument] };
@@ -303,7 +303,7 @@ function operatorTarget(context: FunctionEmissionContext, operatorName: string, 
 
 /** The address of an overloaded operator's result, for a body that hands back a class or a reference; null when no candidate applies or the result is a number. */
 export function overloadedOperatorAddress(context: FunctionEmissionContext, operatorName: string, operands: Expression[]): string | null {
-    const { owner, free } = chosenOperator(context, operatorName, operands);
+    const { owner, free, operands: taken } = chosenOperator(context, operatorName, operands);
 
     if (owner) {
         const called = callOperator(context, owner, operatorName, operands[0], operands.slice(1));
@@ -311,9 +311,9 @@ export function overloadedOperatorAddress(context: FunctionEmissionContext, oper
         return (called?.aggregate || called?.referent) && called.node ? watIr.serializeWatNode(called.node) : null;
     }
 
-    const info = free ? compiledFreeOperator(context, free, operands) : null;
+    const info = free ? compiledFreeOperator(context, free, taken) : null;
 
-    return info?.retRef ? helperReference(context, info, operands) : info?.retAgg ? emitFreeOperatorCall(context, info, operands) : null;
+    return info?.retRef ? helperReference(context, info, taken) : info?.retAgg ? emitFreeOperatorCall(context, info, taken) : null;
 }
 
 /** Turn a callCompiled result into the value node its return kind implies. */
@@ -376,7 +376,7 @@ function parameterAccepts(context: FunctionEmissionContext, parameterType: TypeS
 
     const operand = concreteType(context, { kind: AstKind.NAME, name: operandClass });
 
-    return declared.name === operandClass || (operand?.kind === AstKind.NAME && declared.name === operand.name);
+    return operand !== null && context.programAnalysis.sameType(declared, operand);
 }
 
 // a non-member operator as a candidate: the operand types it takes and what it hands back, a template's own names bound by the operands.
@@ -391,22 +391,85 @@ export interface ChosenOperator {
     name: string;
     owner: ClassType | null;
     free: FreeOperator | null;
+    operands: Expression[]; // in the order the function takes them
+}
+
+// the operators C++ also gives two values of one enum, whatever is declared.
+const COMPARISONS = new Set(["==", "!=", "<", ">", "<=", ">="].map((operator) => `operator${operator}`));
+
+const enumOperatorsCache = new WeakMap<ProgramAnalysis, Set<string>>();
+
+// the names of the non-member operators that may take an enum: for any other name an operand is not even typed.
+function enumOperators(programAnalysis: ProgramAnalysis): Set<string> {
+    let names = enumOperatorsCache.get(programAnalysis);
+
+    if (!names) {
+        const friends = [...programAnalysis.globalStructs.values(), ...programAnalysis.nested.values()].flatMap((struct) => struct.members.flatMap((member) => (member.kind === AstKind.FRIEND ? [member.declaration] : [])));
+        const takesEnum = (declaration: Declaration) => {
+            const parameters = declaration.kind === AstKind.FUNCTION ? declaration.params : declaration.kind === AstKind.FUNCTION_TEMPLATE ? (declaration.functionParameters ?? []) : [];
+            const ownTypes = declaration.kind === AstKind.FUNCTION_TEMPLATE ? declaration.params.map((parameter) => parameter.name) : [];
+
+            return parameters.some((parameter) => {
+                const type = programAnalysis.derefType(parameter.type);
+
+                return programAnalysis.enumOf(type) !== null || (type.kind === AstKind.NAME && ownTypes.includes(type.name));
+            });
+        };
+
+        names = new Set([...friends, ...[...programAnalysis.libFnOverloads.values()].flat(), ...[...programAnalysis.libFnTemplates.values()].flat()].filter(takesEnum).map((declaration) => (declaration as FunctionDecl).name));
+        enumOperatorsCache.set(programAnalysis, names);
+    }
+
+    return names;
+}
+
+// the enum an operand is a value of, or null. Emits nothing.
+function enumOperandName(context: FunctionEmissionContext, expression: Expression): string | null {
+    const type = context.lowering.deduceMethodArgumentType(context, expression);
+
+    return type ? (context.programAnalysis.enumOf(type)?.name ?? null) : null;
+}
+
+// the structs whose friends an operand brings into the lookup: its class and the struct right around it, or the struct that declares its enum.
+function friendOwners(context: FunctionEmissionContext, typeName: string, isEnum: boolean): StructDecl[] {
+    if (isEnum) return context.programAnalysis.enumDeclarers(typeName);
+
+    const declared = context.programAnalysis.structByName(typeName, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+
+    return [declared, declared && context.programAnalysis.structParent.get(declared)].filter((owner) => owner !== undefined);
+}
+
+// the names a non-member operator may be kept under: what the call sees, then the namespace each operand's type is written in.
+function operatorKeys(context: FunctionEmissionContext, operatorName: string, typeNames: Array<string | null>): string[] {
+    const keys = context.programAnalysis.namespaceCandidates(operatorName, context.sourceNamespace, context.usingNamespaces);
+
+    for (const typeName of typeNames) {
+        let scope = typeName?.slice(0, Math.max(typeName.lastIndexOf("::"), 0));
+
+        while (scope && context.programAnalysis.structByName(scope, EMPTY_TEMPLATE_BINDINGS)) scope = scope.slice(0, Math.max(scope.lastIndexOf("::"), 0));
+        if (scope) keys.push(`${scope}::${operatorName}`);
+    }
+
+    return [...new Set(keys)];
 }
 
 /** A non-member operator at namespace scope — the only way to give a comparison to a type you do not own; keys and lowering reuse the free-call path.
  *  Candidates are first filtered by the class of each operand: `operator==` is declared many times, and ranking them all answers a two-word struct with a 32-byte compare.
  *  Several that take operands of these classes are then ranked on every operand, as a function call is. A template of the operator is one more of them. */
-function freeOperatorDeclaration(context: FunctionEmissionContext, operatorName: string, operands: Expression[], classes: Array<ClassType | null> = operands.map((operand) => classOperandType(context, operand))): FreeOperator | null {
+function freeOperatorDeclaration(context: FunctionEmissionContext, operatorName: string, operands: Expression[], classes: Array<ClassType | null>, negated: boolean): FreeOperator | null {
     const programAnalysis = context.programAnalysis;
     const operandClasses = classes.map((operand) => operand?.name ?? null);
+    const forEnums = enumOperators(programAnalysis).has(operatorName);
+    const enums = operands.map((operand, index) => (classes[index] || !forEnums ? null : enumOperandName(context, operand)));
+    const typeNames = operandClasses.map((name, index) => name ?? enums[index]);
     const accepted: FreeOperator[] = [];
     const templates = new Map<FunctionTemplateDecl, { key: string; owner?: StructDecl }>();
     const offer = (template: FunctionTemplateDecl, key: string, owner?: StructDecl) => {
         if (template.body) templates.set(template, { key, owner });
     };
 
-    // Only a class operand can name a user-declared operator; an all-scalar expression is the built-in.
-    if (!operandClasses.some((name) => name !== null)) {
+    // Only an operand of a class or an enum can name a user-declared operator; any other expression is the built-in.
+    if (!typeNames.some((name) => name !== null)) {
         return null;
     }
 
@@ -415,7 +478,7 @@ function freeOperatorDeclaration(context: FunctionEmissionContext, operatorName:
         return null;
     }
 
-    for (const key of programAnalysis.namespaceCandidates(operatorName, context.sourceNamespace, context.usingNamespaces)) {
+    for (const key of operatorKeys(context, operatorName, typeNames)) {
         const declarations = programAnalysis.libFnOverloads.get(key) ?? (programAnalysis.libFns.has(key) ? [programAnalysis.libFns.get(key)!] : []);
 
         for (const declaration of declarations) {
@@ -432,11 +495,9 @@ function freeOperatorDeclaration(context: FunctionEmissionContext, operatorName:
     }
 
     // A `friend` operator is written inside the class but is still a non-member: it takes both operands as arguments and has no `this`.
-    for (const operandClass of operandClasses) {
-        const owner = operandClass ? context.programAnalysis.structByName(operandClass, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS) : undefined;
-
-        for (const member of owner?.members ?? []) {
-            if (member.kind === AstKind.FRIEND && member.declaration.kind === AstKind.FUNCTION_TEMPLATE && member.declaration.name === operatorName) offer(member.declaration, `${operandClass}::${operatorName}`, owner);
+    for (const owner of new Set(typeNames.flatMap((name, index) => (name ? friendOwners(context, name, !operandClasses[index]) : [])))) {
+        for (const member of owner.members) {
+            if (member.kind === AstKind.FRIEND && member.declaration.kind === AstKind.FUNCTION_TEMPLATE && member.declaration.name === operatorName) offer(member.declaration, `${owner.name}::${operatorName}`, owner);
 
             if (member.kind !== AstKind.FRIEND || member.declaration.kind !== AstKind.FUNCTION) {
                 continue;
@@ -444,33 +505,60 @@ function freeOperatorDeclaration(context: FunctionEmissionContext, operatorName:
 
             const declaration = member.declaration;
 
-            // both operands of one class name the friend twice.
-            if (declaration.name !== operatorName || declaration.params.length !== operands.length || !declaration.body || accepted.some((found) => found.declaration === declaration)) {
+            if (declaration.name !== operatorName || declaration.params.length !== operands.length || !declaration.body) {
                 continue;
             }
 
             if (declaration.params.every((parameter, index) => parameterAccepts(context, parameter.type, operandClasses[index]))) {
-                accepted.push({ key: `${operandClass}::${operatorName}`, declaration, owner, params: declaration.params, returnType: declaration.returnType });
+                accepted.push({ key: `${owner.name}::${operatorName}`, declaration, owner, params: declaration.params, returnType: declaration.returnType });
             }
         }
     }
 
-    if (!templates.size && accepted.length < 2) return accepted[0] ?? null;
+    // a lone function is taken as it is, but for an enum: a number does not reach an enum, nor one enum another.
+    if (!templates.size && (!accepted.length || (accepted.length === 1 && enums.every((name) => name === null)))) return accepted[0] ?? null;
 
     const argumentTypes = operands.map((operand) => context.lowering.deduceMethodArgumentType(context, operand));
     // each template the operands can be, as stage 10 offers one to a call by name.
     const made = templateOverloads(context, [...templates.keys()], argumentTypes, []).map((overload): FreeOperator => ({ ...templates.get(overload.template)!, template: overload.template, params: overload.params, returnType: programAnalysis.substInBindings(overload.template.returnType, overload.bind) }));
 
-    const ranked = rankOverloads(programAnalysis, [...accepted, ...made], argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, operands.map((operand) => bindingOf(context, operand)));
+    // two values of one enum have a built-in comparison beside the declared ones, which a function that takes the two by value hides.
+    const takesValues = (candidate: FreeOperator) => candidate.params.every((parameter) => parameter.type.kind !== AstKind.REFERENCE && programAnalysis.enumOf(parameter.type) !== null);
+    const compared = COMPARISONS.has(operatorName) && enums.every((name, index) => name !== null && argumentTypes[index] !== null && conversionRank(programAnalysis, argumentTypes[0]!, argumentTypes[index]!) === CONVERSION_RANK.exact) && !accepted.some(takesValues);
+    const builtIn: OverloadCandidate[] = compared ? [{ params: argumentTypes.map((type) => ({ type: type! })) }] : [];
+    const ranked = rankOverloads<OverloadCandidate>(programAnalysis, [...accepted, ...made, ...builtIn], argumentTypes, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, operands.map((operand) => bindingOf(context, operand)));
 
-    if (!ranked) return null;
+    // `!=` is the built-in one before it is an equality turned round.
+    if (!ranked || ranked.candidate === builtIn[0] || (ranked.tied && negated)) return null;
     if (ranked.tied) throw unsupportedError(UnsupportedFeature.OVERLOAD_CHOICE, operands[0].span, operatorName);
 
-    return ranked.candidate;
+    return ranked.candidate as FreeOperator;
+}
+
+// whether an `operator!=` with the parameters of this `operator==` stands at namespace scope, which keeps C++20 from turning the operands of the equality round.
+function hasUnequalTwin(context: FunctionEmissionContext, equality: FreeOperator): boolean {
+    const programAnalysis = context.programAnalysis;
+    const written = (parameters: { type: TypeSpec }[]) => parameters.map((parameter) => `${parameter.type.kind} ${programAnalysis.typeKey(programAnalysis.derefType(parameter.type))}`).join();
+    const own = equality.template?.functionParameters ?? equality.declaration!.params;
+    const types = own.map((parameter) => programAnalysis.derefType(parameter.type));
+    const beside = operatorKeys(context, "operator!=", types.map((type) => (type.kind === AstKind.NAME ? type.name : null))).flatMap((key) => [...(programAnalysis.libFnOverloads.get(key) ?? []).map((declaration) => declaration.params), ...(programAnalysis.libFnTemplates.get(key) ?? []).map((template) => template.functionParameters ?? [])]);
+
+    return beside.some((parameters) => written(parameters) === written(own));
+}
+
+// the non-member operator for these operands, and the order it takes them in: C++20 offers `a == b` to a function that takes the two the other way round as well.
+function freeOperator(context: FunctionEmissionContext, operatorName: string, operands: Expression[], classes: Array<ClassType | null>, negated = false): { free: FreeOperator | null; operands: Expression[] } {
+    const free = freeOperatorDeclaration(context, operatorName, operands, classes, negated);
+    if (free || operatorName !== "operator==") return { free, operands };
+
+    const turned = [...operands].reverse();
+    const found = freeOperatorDeclaration(context, operatorName, turned, [...classes].reverse(), negated);
+
+    return found && !hasUnequalTwin(context, found) ? { free: found, operands: turned } : { free: null, operands };
 }
 
 /** The function a use of an operator names: a member of the left operand's class, or a non-member. C++ ranks the two kinds as one overload set. Neither leaves the built-in operator. Emits nothing. */
-function chosenOperator(context: FunctionEmissionContext, operatorName: string, operands: Expression[]): ChosenOperator {
+export function chosenOperator(context: FunctionEmissionContext, operatorName: string, operands: Expression[]): ChosenOperator {
     // a chain asks for its inner operators again at every level, so what was chosen is kept until the outermost question is answered.
     const outer = context.chosenOperators;
     const known = outer?.get(operands[0]);
@@ -501,9 +589,12 @@ function chooseOperator(context: FunctionEmissionContext, operatorName: string, 
         return operands.length - 1 <= parameters.length && operands.length - 1 >= (firstDefault < 0 ? parameters.length : firstDefault);
     });
     const owner = bodies.length ? named : null;
-    const free = freeOperatorDeclaration(context, operatorName, operands, classes);
 
-    if (!owner || !free) return { owner, free: owner ? null : free };
+    if (!owner) return { owner, ...freeOperator(context, operatorName, operands, classes) };
+
+    const free = freeOperatorDeclaration(context, operatorName, operands, classes, false);
+
+    if (!free) return { owner, free, operands };
 
     // a member takes its object as one more operand, of its own class: by a reference that can write, a const member by one to const.
     const selfReference = (of: TypeSpec, isConst: boolean): TypeSpec => ({ kind: AstKind.REFERENCE, referentType: isConst ? { kind: AstKind.CONST, valueType: of } : of });
@@ -514,7 +605,7 @@ function chooseOperator(context: FunctionEmissionContext, operatorName: string, 
     const ranked = rankOverloads(programAnalysis, [{ free: true, params: free.params }, ...members], operands.map((operand) => context.lowering.deduceMethodArgumentType(context, operand)), context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, operands.map((operand) => bindingOf(context, operand)));
 
     // a tie stays with the member, as before; clang refuses that contract.
-    return ranked && !ranked.tied && ranked.candidate.free ? { owner: null, free } : { owner, free: null };
+    return ranked && !ranked.tied && ranked.candidate.free ? { owner: null, free, operands } : { owner, free: null, operands };
 }
 
 /** How the object an operator's result names may be used, when the chosen operator returns a reference; null for a value and for a built-in operator. Emits nothing. */
@@ -552,12 +643,13 @@ export function operatorResultType(context: FunctionEmissionContext, expression:
     return use ? chosenResultType(context, use.name, use.operands) : null;
 }
 
-// Whether the non-member equality chosen for these operands yields bool, the same condition the member path checks before rewriting `!=`.
+// Whether the non-member equality chosen for these operands yields a bool or, as clang extends the rule, another number: only then is `!=` that equality turned round.
 function freeEqualityReturnsBool(context: FunctionEmissionContext, operands: Expression[]): boolean {
-    const found = freeOperatorDeclaration(context, "operator==", operands);
+    const found = freeOperator(context, "operator==", operands, operands.map((operand) => classOperandType(context, operand)), true).free;
     const returned = found ? context.programAnalysis.derefType(found.returnType) : null;
+    const number = returned ? scalarStorageInfo(context.programAnalysis, returned) : null;
 
-    return returned?.kind === AstKind.NAME && returned.name === "bool";
+    return number !== null && number.own !== "bit";
 }
 
 // The library compiler takes a free function; a friend already is one, so this only restates it in the shape that path expects.
@@ -631,7 +723,7 @@ function lowerFreeOperator(context: FunctionEmissionContext, found: FreeOperator
 
 export function tryLowerOverloadedOperator(context: FunctionEmissionContext, operatorName: string, left: Expression, right?: Expression): watIr.WatNode | null {
     const operands = right ? [left, right] : [left];
-    const { owner, free } = chosenOperator(context, operatorName, operands);
+    const { owner, free, operands: taken } = chosenOperator(context, operatorName, operands);
 
     if (owner) {
         const called = callOperator(context, owner, operatorName, left, operands.slice(1));
@@ -647,7 +739,7 @@ export function tryLowerOverloadedOperator(context: FunctionEmissionContext, ope
     }
 
     // A non-member operator is an ordinary namespace function, so it is called as one.
-    const lowered = free ? lowerFreeOperator(context, free, operands) : null;
+    const lowered = free ? lowerFreeOperator(context, free, taken) : null;
 
     if (lowered) {
         return lowered;
@@ -671,7 +763,7 @@ export function tryLowerOverloadedOperator(context: FunctionEmissionContext, ope
 
 // an operator a class declares is a call, so a statement runs it although nothing reads the result; false when nothing declares one for these operands.
 export function emitOverloadedOperatorStatement(context: FunctionEmissionContext, operatorName: string, operands: Expression[]): boolean {
-    const { owner, free } = chosenOperator(context, operatorName, operands);
+    const { owner, free, operands: taken } = chosenOperator(context, operatorName, operands);
 
     if (owner) {
         const called = callOperator(context, owner, operatorName, operands[0], operands.slice(1));
@@ -683,10 +775,10 @@ export function emitOverloadedOperatorStatement(context: FunctionEmissionContext
         return true;
     }
 
-    const info = free ? compiledFreeOperator(context, free, operands) : null;
+    const info = free ? compiledFreeOperator(context, free, taken) : null;
 
     if (!info) return false;
 
-    emitFreeOperatorCall(context, info, operands);
+    emitFreeOperatorCall(context, info, taken);
     return true;
 }

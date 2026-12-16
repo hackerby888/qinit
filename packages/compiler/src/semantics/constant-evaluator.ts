@@ -1,7 +1,7 @@
 import { AstKind, BinaryOp, UnaryOp, CAST_TEMPLATE_NAMES, VALUE_CONVERTING_CAST } from "../shared/enums";
 import { SCALAR_SIZE } from "../shared/scalar-sizes";
 import { EMPTY_TEMPLATE_BINDINGS, NamespaceLookupContext, TemplateBindings } from "./types";
-import type { TypeSpec, Expression, Span } from "../ast";
+import type { Declaration, TypeSpec, Expression, FunctionDecl, ParamDecl, Span, StructDecl } from "../ast";
 import { parseIntLiteral } from "../frontend/lexer";
 import type { ProgramAnalysis } from "./program-analysis";
 import { scopedLookupKeys, unqualifiedLookupKeys } from "./declaration-index";
@@ -42,6 +42,85 @@ export function enumOf(programAnalysis: ProgramAnalysis, type: TypeSpec): { name
     if (named.kind !== AstKind.NAME) return null;
     const key = scopedLookupKeys(named.name).find((candidate) => programAnalysis.enumNames.has(candidate));
     return key === undefined ? null : { name: named.name, scoped: programAnalysis.scopedEnums.has(key) };
+}
+
+/** The structs that declare an enum, whose friends an operand of it brings into the lookup of an operator. None for an enum of a namespace. */
+// ponytail: an enum named without its struct finds every struct that declares one of that name; compare declarations once a name carries its scope.
+export function enumDeclarers(programAnalysis: ProgramAnalysis, enumName: string): StructDecl[] {
+    const scope = enumName.lastIndexOf("::");
+    const named = scope < 0 ? undefined : programAnalysis.structByName(enumName.slice(0, scope), EMPTY_TEMPLATE_BINDINGS);
+    const structs = named ? [named] : [...programAnalysis.globalStructs.values(), ...programAnalysis.nested.values()];
+
+    return [...new Set(structs)].filter((struct) => struct.members.some((member) => member.kind === AstKind.ENUM && member.name === enumName.slice(scope < 0 ? 0 : scope + 2)));
+}
+
+// what an operand of a constant is declared to be, as far as an operator written for an enum needs it.
+function constantType(programAnalysis: ProgramAnalysis, expression: Expression, templateBindings: TemplateBindings): TypeSpec | undefined {
+    if (expression.kind === AstKind.PAREN) return constantType(programAnalysis, expression.expression, templateBindings);
+    if (expression.kind === AstKind.C_CAST || expression.kind === AstKind.STATIC_CAST) return expression.type;
+    if (expression.kind === AstKind.BINARY_OP) return constantOperator(programAnalysis, expression.operator, [expression.left, expression.right], templateBindings)?.returnType;
+    if (expression.kind === AstKind.UNARY_OP) return constantOperator(programAnalysis, expression.operator, [expression.argument], templateBindings)?.returnType;
+    if (expression.kind === AstKind.TEMPLATE_CALL && expression.callee.kind === AstKind.IDENTIFIER && CAST_TEMPLATE_NAMES.has(expression.callee.name)) return expression.templateArguments[0];
+    if (expression.kind !== AstKind.IDENTIFIER) return undefined;
+    if (templateBindings.values.has(expression.name)) return templateBindings.valueTypes?.get(expression.name);
+
+    return programAnalysis.scopedConstantKeys(expression.name).map((key) => programAnalysis.constexprType.get(key) ?? programAnalysis.enumOwner.get(key)).find((type) => type !== undefined);
+}
+
+const COMPARISON_OPERATORS: ReadonlySet<string> = new Set([BinaryOp.EQUAL, BinaryOp.NOT_EQUAL, BinaryOp.LESS_THAN, BinaryOp.GREATER_THAN, BinaryOp.LESS_THAN_OR_EQUAL, BinaryOp.GREATER_THAN_OR_EQUAL]);
+
+// the function an operator of a constant calls: the one written for the enum of an operand. Null leaves the built-in operator.
+function constantOperator(programAnalysis: ProgramAnalysis, operator: string, operands: Expression[], templateBindings: TemplateBindings): FunctionDecl | null {
+    const enums = operands.map((operand) => {
+        const type = constantType(programAnalysis, operand, templateBindings);
+
+        return type ? (programAnalysis.enumOf(type)?.name ?? null) : null;
+    });
+    const names = enums.filter((name) => name !== null);
+
+    if (!names.length) return null;
+
+    const name = `operator${operator}`;
+    const unscoped = (spelled: string | null | undefined) => spelled?.split("::").pop();
+    const friends = names.flatMap((enumName) => programAnalysis.enumDeclarers(enumName)).flatMap((struct) => struct.members.flatMap((member) => (member.kind === AstKind.FRIEND ? [member.declaration] : [])));
+    const outside = [...programAnalysis.libFnOverloads, ...programAnalysis.libFnTemplates].flatMap(([key, declarations]): Declaration[] => (unscoped(key) === name ? declarations : []));
+    const written = [...new Set([...friends, ...outside])];
+    // two values of one enum have a built-in comparison, which only a function that takes the two by value hides.
+    const compared = COMPARISON_OPERATORS.has(operator) && unscoped(enums[0]) === unscoped(enums[1]);
+    // a parameter of a template's own type takes either operand.
+    const takes = (parameters: ParamDecl[], ownTypes: boolean) => parameters.length === operands.length && parameters.every((parameter, index) => {
+        const taken = programAnalysis.enumOf(parameter.type)?.name;
+
+        return (ownTypes && !taken) || (unscoped(taken) === unscoped(enums[index]) && !(compared && parameter.type.kind === AstKind.REFERENCE));
+    });
+    const taking = written.filter((declaration): declaration is FunctionDecl => declaration.kind === AstKind.FUNCTION && unscoped(declaration.name) === name && takes(declaration.params, false));
+    const template = written.some((declaration) => declaration.kind === AstKind.FUNCTION_TEMPLATE && unscoped(declaration.name) === name && takes(declaration.functionParameters ?? [], true));
+
+    if (taking.length > 1 || (!taking.length && template && !compared)) return unevaluable(operands[0], `a call to '${name}'`);
+
+    return taking[0] ?? null;
+}
+
+// the value an operator of a constant has: what the function written for an enum returns, or null for the built-in operator.
+function constantOperatorValue(programAnalysis: ProgramAnalysis, operator: string, operands: Expression[], templateBindings: TemplateBindings): bigint | null {
+    const called = constantOperator(programAnalysis, operator, operands, templateBindings);
+
+    if (!called) {
+        // C++20 also offers the operands of an equality the other way round.
+        if (operator === BinaryOp.EQUAL && constantOperator(programAnalysis, operator, [...operands].reverse(), templateBindings)) return unevaluable(operands[0], `a call to 'operator${operator}'`);
+
+        const equal = operator === BinaryOp.NOT_EQUAL ? constantOperatorValue(programAnalysis, BinaryOp.EQUAL, operands, templateBindings) : null;
+
+        return equal === null ? null : equal === 0n ? 1n : 0n;
+    }
+
+    const body = called.body?.kind === AstKind.COMPOUND ? called.body.body[0] : undefined;
+    if (body?.kind !== AstKind.RETURN || !body.value) return unevaluable(operands[0], `a call to 'operator${operator}'`);
+
+    const values = new Map(called.params.map((parameter, index) => [parameter.name, programAnalysis.normalizeConst(programAnalysis.evalConstBig(operands[index], templateBindings), programAnalysis.derefType(parameter.type))]));
+    const valueTypes = new Map(called.params.map((parameter) => [parameter.name, parameter.type]));
+
+    return programAnalysis.normalizeConst(programAnalysis.evalConstBig(body.value, { types: new Map(), structs: new Map(), values, valueTypes }), called.returnType);
 }
 
 export function normalizeConst(programAnalysis: ProgramAnalysis, value: bigint, type: TypeSpec): bigint {
@@ -149,6 +228,8 @@ export function evalConstBig(programAnalysis: ProgramAnalysis, expression: Expre
             return unevaluable(expression, `'${expression.name}'`);
         }
         case AstKind.UNARY_OP: {
+            const called = constantOperatorValue(programAnalysis, expression.operator, [expression.argument], templateBindings);
+            if (called !== null) return called;
             const constantValue = programAnalysis.evalConstBig(expression.argument, templateBindings);
             if (expression.operator === UnaryOp.MINUS) return -constantValue;
             if (expression.operator === UnaryOp.BITWISE_NOT) return ~constantValue;
@@ -156,6 +237,8 @@ export function evalConstBig(programAnalysis: ProgramAnalysis, expression: Expre
             return constantValue;
         }
         case AstKind.BINARY_OP: {
+            const called = constantOperatorValue(programAnalysis, expression.operator, [expression.left, expression.right], templateBindings);
+            if (called !== null) return called;
             const constantValue = programAnalysis.evalConstBig(expression.left, templateBindings);
             const constantValueCandidate = programAnalysis.evalConstBig(expression.right, templateBindings);
             switch (expression.operator) {

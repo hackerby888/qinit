@@ -1,14 +1,22 @@
-import { AstKind, WatNodeType } from "../../../shared/enums";
+import { AssignOp, AstKind, WatNodeType } from "../../../shared/enums";
 import type { TypeSpec } from "../../../ast";
 import { EMPTY_TEMPLATE_BINDINGS, type FunctionEmissionContext } from "../types";
 import type { AssignmentExpression, AssignmentTarget } from "./assignment-types";
-import { concreteType, operatorOwner } from "./operator-overload";
+import { chosenOperator, concreteType, emitOverloadedOperatorStatement, operatorOwner } from "./operator-overload";
 import { INTRINSIC_CLASSES } from "../abi/tables";
 
 function unqualifiedName(name: string): string {
     const separator = name.lastIndexOf("::");
 
     return separator >= 0 ? name.slice(separator + 2) : name;
+}
+
+/** `a |= b` through a function written outside the class of `a`, or for an enum, which has no members. */
+export function tryEmitFreeCompoundAssignment(context: FunctionEmissionContext, expression: AssignmentExpression): boolean {
+    const operatorName = `operator${expression.operator}`;
+    const operands = [expression.left, expression.right];
+
+    return expression.operator !== AssignOp.ASSIGN && chosenOperator(context, operatorName, operands).free !== null && emitOverloadedOperatorStatement(context, operatorName, operands);
 }
 
 /** Assign through the operator the class declared, for `=` and compound forms; a class declaring none keeps the memberwise copy the aggregate arm emits. */
