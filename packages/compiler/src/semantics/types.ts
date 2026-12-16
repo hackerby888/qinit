@@ -131,6 +131,7 @@ export interface CompiledMethod {
     retAgg?: number; // aggregate (id/struct) return size — ABI prepends a $ret dest-address param
     retType?: TypeSpec; // concrete return/referent type
     retReadOnly?: boolean; // returns `const T&` or `const T*`
+    retPointer?: boolean; // returns a pointer: the address handed back is what it points at
     isConst?: boolean;
     isStatic?: boolean;
 }

@@ -40,6 +40,7 @@ export interface FunctionEmissionContext {
     >; // value-helper / method parameters (local overrides the wasm slot name when inlining)
     retIsValue?: boolean; // function returns a scalar value (return <expr>)
     retIsAddr?: boolean; // function returns a reference/pointer as a wasm32 address
+    retPointer?: boolean; // that address is the one a pointer holds, not where the pointer is kept
     retTypeName?: string; // declared scalar return type name: `return e` narrows to it (C++ conversion)
     retType?: TypeSpec; // concrete aggregate return type (initializer-list construction into retAddr)
     retAddr?: string; // helper returns an aggregate (id/struct) by value: `return e` copies e here

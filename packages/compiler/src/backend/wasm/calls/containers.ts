@@ -98,6 +98,7 @@ export function compileContainerMethod(
         retAgg,
         retType,
         retReadOnly: constQualifiedTarget(definition.returnType),
+        retPointer: definition.returnType.kind === AstKind.POINTER,
         isConst: definition.isConst,
         isStatic: definition.isStatic,
     };
@@ -158,6 +159,7 @@ export function emitTemplateMethod(
         params: new Map(),
         retIsValue: cm.retKind === WatNodeType.I64,
         retIsAddr: cm.retKind === WatNodeType.I32,
+        retPointer: cm.retPointer,
         // `return e` converts e to the declared return type, which is the instantiated one, so a method returning T narrows to whatever T became.
         retTypeName: cm.retType?.kind === AstKind.NAME ? cm.retType.name : undefined,
         thisLayout,
@@ -321,6 +323,7 @@ export function emitTemplateContainerCall(
     if (valueWanted) {
         if (compiled.retDest || compiled.cm.retKind === WatNodeType.VOID)
             throw new Error(`aggregate or void method ${type.name}::${expression.callee.member} used as a scalar`);
+        if (compiled.cm.retPointer) return `(i64.extend_i32_u ${compiled.call})`;
         if (compiled.cm.retKind === WatNodeType.I32)
             return emitScalarLoad(
                 compiled.call,
@@ -385,6 +388,7 @@ export function emitContainerCall(
             return `(i64.load ${compiled.retDest})`;
         }
         if (compiled.cm.retKind === WatNodeType.VOID) throw new Error(`void method ${node.type.name}::${member} used as a scalar`);
+        if (compiled.cm.retPointer) return `(i64.extend_i32_u ${compiled.call})`;
         if (compiled.cm.retKind === WatNodeType.I32) {
             if (!compiled.cm.retType || context.programAnalysis.isAggregateType(compiled.cm.retType)) {
                 throw new Error(`aggregate reference ${node.type.name}::${member} used as a scalar`);

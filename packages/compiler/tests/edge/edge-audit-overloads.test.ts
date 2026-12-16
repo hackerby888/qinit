@@ -1787,6 +1787,30 @@ const OPERATOR_TEMPLATES: Rows = {
     "a friend template whose number is named like a constant": [["struct Box { uint64 kept; template <uint64 OverEdgeCount> friend uint64 operator+(const Box& a, const Array<uint64, OverEdgeCount>& b) { uint64 list[OverEdgeCount] = {1, 2, 3, 4}; return a.kept * 100 + list[3] * 10 + OverEdgeCount; } };"], `Box box; box.kept = 5; Array<uint64, 4> wide; ${result("box + wide")}`, 544n, ["constexpr uint64 OverEdgeCount = 2;"]],
 };
 
+// a method that returns a pointer hands back the address the pointer holds, not where the pointer is kept.
+const METHOD_POINTERS: Rows = {
+    "a method's pointer read through": [["struct Pen { uint64 kept; Pen* at() { return this; } };"], `Pen pen; pen.kept = 5; pen.at()->kept = 9; ${result("pen.kept + (*pen.at()).kept")}`, 18n],
+    "a method's reference to a pointer": [["struct Pen { uint64 kept; uint64* at; uint64*& slot() { return at; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.kept = 5; pen.at = &list[0]; pen.slot() += 1; ${result("*pen.at * 100 + *pen.slot() * 10 + pen.slot()[1]")}`, 223n],
+    "a method's pointer, indexed": [["struct Pen { uint64 kept; uint64* at; uint64* give() { return at; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.kept = 5; pen.at = &list[0]; ${result("pen.give()[2]")}`, 3n],
+    "a method's pointer, kept and moved": [["struct Pen { uint64 kept; uint64* at; uint64* give() { return at; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.kept = 5; pen.at = &list[0]; uint64* got = pen.give(); got += 1; ${result("*got")}`, 2n],
+    "a method's pointer, read through": [["struct Pen { uint64 kept; uint64* at; uint64* give() { return at; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.kept = 5; pen.at = &list[0]; ${result("*pen.give()")}`, 1n],
+    "a method's pointer, given": [["struct Pen { uint64 kept; uint64* at; uint64* give() { return at; } };", "static uint64 read(uint64* a) { return a[1]; }"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.kept = 5; pen.at = &list[0]; ${result("read(pen.give()) * 10 + (pen.give() == pen.at)")}`, 21n],
+    "a method gives no pointer": [["struct Pen { uint64 kept; uint64* give() { return NULL; } uint64* other(bool a) { return a ? &kept : NULL; } };"], `Pen pen; pen.kept = 5; ${result("(pen.give() == NULL) * 10 + (pen.other(true) == NULL)")}`, 10n],
+    "a method's pointer, moved": [["struct Pen { uint64* at; uint64* next(uint64 a) { return at + a; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.at = &list[0]; ${result("*pen.next(1) * 10 + *(pen.next(1) + 1)")}`, 23n],
+    "a method steps the pointer it gives": [["struct Pen { uint64* at; uint64* next() { return at++; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.at = &list[0]; uint64* first = pen.next(); uint64* second = pen.next(); ${result("*first * 100 + *second * 10 + *pen.at")}`, 123n],
+    "a method gives a local pointer": [["struct Pen { uint64* at; uint64* give() { uint64* got = at; got += 2; return got; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.at = &list[0]; ${result("*pen.give()")}`, 3n],
+    "a method's pointer to const": [["struct Pen { uint64* at; const uint64* give() const { return at; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.at = &list[0]; ${result("*pen.give() * 10 + pen.give()[1]")}`, 12n],
+    "a method's pointer written through": [["struct Pen { uint64 kept; uint64* give() { return &kept; } };"], `Pen pen; pen.kept = 5; *pen.give() = 8; pen.give()[0] += 1; ${result("pen.kept")}`, 9n],
+    "a method's pointer to a class in a field": [["struct Cap { uint64 one; uint64 two; };", "struct Pen { Cap* at; Cap* give() { return at; } };"], `Pen pen; Cap cap; cap.one = 4; cap.two = 6; pen.at = &cap; pen.give()->one += 1; ${result("pen.give()->one * 10 + cap.two + (*pen.give()).one")}`, 61n],
+    "a static method's pointer": [["struct Pen { uint64* at; static uint64* give(Pen& a) { return a.at; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.at = &list[0]; ${result("*Pen::give(pen) + Pen::give(pen)[1]")}`, 3n],
+    "a method's pointer, stepped": [["struct Pen { uint64* at; uint64* give() { return at; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.at = &list[0]; uint64* got = pen.give(); got++; ${result("*got * 10 + *pen.at")}`, 21n],
+    "a method's pointer in a condition": [["struct Pen { uint64 kept; uint64* give(uint64 a) { return a ? &kept : NULL; } };"], `Pen pen; pen.kept = 5; ${result("(pen.give(1) ? 10 : 20) + (!pen.give(0) ? 1 : 2) + (pen.give(1) != NULL && *pen.give(1) == 5 ? 100 : 200)")}`, 111n],
+    "two methods' pointers apart": [["struct Pen { uint64* at; uint64* next(uint64 a) { return at + a; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.at = &list[0]; ${result("pen.next(2) - pen.next(0)")}`, 2n],
+    "a method's pointer asked for and left": [["struct Pen { uint64* at; uint64* next() { at++; return at; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.at = &list[0]; pen.next(); pen.next(); ${result("*pen.at")}`, 3n],
+    "a method template's pointer given": [["struct Pen { uint64* at; template <uint64 N> uint64* give() { return at + N; } };", "static uint64 read(uint64* a) { return a[1]; }"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.at = &list[0]; ${result("read(pen.give<1>())")}`, 3n],
+    "a method template's pointer kept": [["struct Pen { uint64* at; template <uint64 N> uint64* give() { return at + N; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.at = &list[0]; uint64* got = pen.give<1>(); ${result("*got")}`, 2n],
+};
+
 const TABLES: Record<string, Rows> = {
     "a reference local to a number": NUMBER_REFERENCES,
     "a pointer variable": POINTER_VARIABLES,
@@ -1815,6 +1839,7 @@ const TABLES: Record<string, Rows> = {
     "an operator template ranked with the operators of its name": OPERATOR_TEMPLATES,
     "definitions that share a line": ONE_LINE,
     "a call result as an object": REFERENCE_RESULTS,
+    "a pointer a method returns": METHOD_POINTERS,
 };
 
 const RECURSION = (cycle: string) => new RegExp(`recursion is not allowed in a contract: ${cycle}$`, "m");
@@ -2073,6 +2098,10 @@ const CLANG_ONLY: Record<string, [members: string[], body: string, message: RegE
     "two structs of one name, the owner's method asks the size of its nested one": [["struct Inner { uint64 kept; };", "struct Mine { struct Inner { uint64 pad; uint64 kept; }; Inner own; uint64 after; uint64 wide() const { return sizeof(Inner); } };"], `Mine mine; mine.own.pad = 5; mine.own.kept = 7; mine.after = 9; Inner out; out.kept = 3; ${result("mine.wide() * 100 + sizeof(Inner)")}`, /functions in the scope of a second struct named 'Inner'/, 1608n],
     "two structs of one name, the owner's static method takes its nested one": [["struct Inner { uint64 kept; };", "struct Mine { struct Inner { uint64 pad; uint64 kept; }; Inner own; uint64 after; static uint64 look(const Inner& o) { return o.kept * 10 + o.pad; } };"], `Mine mine; mine.own.pad = 5; mine.own.kept = 7; mine.after = 9; Inner out; out.kept = 3; ${result("Mine::look(mine.own) * 10 + out.kept")}`, /functions in the scope of a second struct named 'Inner'/, 753n],
     "two structs of one name, the owner's method template names its nested one": [["struct Inner { uint64 kept; };", "struct Mine { struct Inner { uint64 pad; uint64 kept; }; Inner own; uint64 after; template <typename T> uint64 read(T more) const { Inner copy = own; return copy.kept * 10 + copy.pad + more; } };"], `Mine mine; mine.own.pad = 5; mine.own.kept = 7; mine.after = 9; ${result("mine.read(1)")}`, /functions in the scope of a second struct named 'Inner'/, 76n],
+    "a sibling's pointer handed on": [["struct Pen { uint64* at; uint64* give() { return at; } uint64* both() { return give(); } uint64 sum() { return *give() + give()[1]; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.at = &list[0]; ${result("*pen.both() * 10 + pen.sum()")}`, /void or aggregate method Pen::give used as a scalar/, 13n],
+    "a class template's pointer": [[], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen<uint64> pen; pen.at = &list[0]; ${result("*pen.give() * 10 + pen.give()[1]")}`, /unknown type 'T'/, 12n, ["template <typename T> struct Pen { T* at; T* give() { return at; } };"]],
+    "a method template's pointer": [["struct Pen { uint64* at; template <uint64 N> uint64* give() { return at + N; } };"], `uint64 list[3]; list[0] = 1; list[1] = 2; list[2] = 3; Pen pen; pen.at = &list[0]; ${result("*pen.give<1>() * 10 + (pen.give<1>() == pen.at + 1)")}`, /cannot read what 'template_call' points at/, 21n],
+    "a class pointer compared": [["struct Cap { uint64 one; uint64 two; };", "struct Pen { Cap* at; Cap* give() { return at; } };"], `Pen pen; Cap cap; cap.one = 4; cap.two = 6; pen.at = &cap; ${result("(pen.give() == &cap) * 10 + (pen.give() == NULL)")}`, /no viable operator== for 'Cap'/, 10n],
 };
 
 const errorsOf = async (source: string) => (await compile(source)).diagnostics.filter((diagnostic) => diagnostic.severity === DiagnosticSeverity.ERROR).map((diagnostic) => diagnostic.message).join("\n");

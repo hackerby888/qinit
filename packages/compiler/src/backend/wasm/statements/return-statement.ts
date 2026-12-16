@@ -1,5 +1,6 @@
 import { AstKind, WatNodeType } from "../../../shared/enums";
 import { addrIr, narrowCast } from "../memory/memory-operations";
+import { pointerValue } from "../memory/reference-arguments";
 import type { FunctionEmissionContext } from "../types";
 import type { Statement } from "../../../ast";
 import * as watIr from "../wat-ir";
@@ -38,7 +39,9 @@ export function emitReturnStatement(context: FunctionEmissionContext, statement:
     } else if (statement.value && context.retIsAddr) {
         // Apply reference-returning compound assignments before returning.
         let addr: string | null;
-        if (statement.value.kind === AstKind.ASSIGN) {
+        if (context.retPointer) {
+            addr = pointerValue(context, statement.value);
+        } else if (statement.value.kind === AstKind.ASSIGN) {
             context.lowering.emitAssignment(context, statement.value);
             addr = context.lowering.emitAddress(context, statement.value.left);
         } else {

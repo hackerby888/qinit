@@ -48,7 +48,7 @@ export function resolveContainerElem(
     if (compiled.retDest) context.lines.push(`    ${compiled.call}`);
     // a by-value return lands in a temporary, which stays mutable as in c++
     const readOnly = compiled.cm.retReadOnly ? `${ctype.name}::${member} returns a const reference` : undefined;
-    const result = mk(compiled.retDest ?? compiled.call, compiled.cm.retType, readOnly);
+    const result = { ...mk(compiled.retDest ?? compiled.call, compiled.cm.retType, readOnly), byValue: compiled.cm.retPointer };
     // remembered, so a second question about this call hands back the same answer and lowers nothing again.
     (context.materializedCalls ??= new WeakMap()).set(expression, result);
     return result;
