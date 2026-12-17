@@ -5,7 +5,7 @@ import { EMPTY_TEMPLATE_BINDINGS, type CompiledHelperMetadata, type FunctionEmis
 import type { ProgramAnalysis } from "../../../semantics/program-analysis";
 import type { ResolvedSourceMethod, TemplateBindings } from "../../../semantics/types";
 import { addrIr, isSignedScalarType, lowerScalarLoad, narrowCastIr } from "../memory/memory-operations";
-import { aheadOfExpression, bindingOf, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
+import { aheadOfExpression, beforeTarget, bindingOf, callThenWriteBacks, type ReferenceSpills } from "../memory/reference-arguments";
 import { compileLibraryFunction } from "../calls/library-function-compiler";
 import { helperCallOps, helperReference, referencedScalar, templateOverloads } from "../calls/library-call";
 import { CONVERSION_RANK, conversionRank, rankOverloads, type OverloadCandidate } from "../calls/overload-ranking";
@@ -674,14 +674,17 @@ function operatorArgumentNodes(context: FunctionEmissionContext, info: CompiledH
 
         if (parameter.isAddr) {
             const size = context.programAnalysis.sizeOfType(parameter.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
+            const address = parameter.byValAgg ? context.lowering.initialValueAddress(context, argument, size, parameter.type) : context.lowering.argAddr(context, argument, size, parameter.type, parameter.readOnlyRef === true, spills);
 
-            return addrIr(parameter.byValAgg ? context.lowering.initialValueAddress(context, argument, size, parameter.type) : context.lowering.argAddr(context, argument, size, parameter.type, parameter.readOnlyRef === true, spills));
+            return addrIr(beforeTarget(context, argument, address, WatNodeType.I32, parameter.byValAgg ? size : 0));
         }
 
         const declared = context.programAnalysis.derefType(parameter.type);
         const value = narrowCastIr(context.lowering.lowerValueExpression(context, argument), declared.kind === AstKind.NAME ? declared.name : undefined);
 
-        return parameter.wasmType === WatNodeType.I32 ? watIr.operation("i32.wrap_i64", value) : value;
+        const node = parameter.wasmType === WatNodeType.I32 ? watIr.operation("i32.wrap_i64", value) : value;
+
+        return watIr.rawWatNode(beforeTarget(context, argument, watIr.serializeWatNode(node), parameter.wasmType), parameter.wasmType, "operator argument");
     });
 }
 

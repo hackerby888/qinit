@@ -11,7 +11,7 @@ import * as watIr from "../wat-ir";
 import { chooseMethod, templateBindingsFor, withOwnBindings } from "./overload-ranking";
 import { deducedArgumentType, methodReturnType } from "../expressions/conversions";
 import { parsedAggregateLayout } from "./qpi";
-import { aheadOfExpression, bindingOf, callThenWriteBacks, declaredConst, spillForMutableReference, takenAs, type ReferenceSpills } from "../memory/reference-arguments";
+import { aheadOfExpression, beforeTarget, bindingOf, callThenWriteBacks, declaredConst, spillForMutableReference, takenAs, type ReferenceSpills } from "../memory/reference-arguments";
 // Compiling instantiated container methods from the real qpi.h bodies: references and aggregates pass by address (i32), scalars by value (i64).
 export function classifyMethodParam(
     programAnalysis: ProgramAnalysis,
@@ -262,11 +262,7 @@ export function callCompiled(
         throw new Error(`${type.name}::${method} expects ${expected} argument(s), got ${callArguments.length}`);
     }
     const spills: ReferenceSpills = new Map();
-    const methodArgumentOperands = cm.functionParameters.map((methodParameter, methodParameterIndex) => {
-        const callArgument = callArguments[methodParameterIndex] ?? methodParameter.defaultValue;
-        if (!callArgument) {
-            throw new Error(`${type.name}::${method} is missing required argument ${methodParameterIndex + 1}`);
-        }
+    const lowerArgument = (methodParameter: (typeof cm.functionParameters)[number], callArgument: Expression): string => {
         if (callArgument.kind === AstKind.NULLPTR_LITERAL) {
             return methodParameter.isAddr ? "(i32.const 0)" : "(i64.const 0)";
         }
@@ -287,6 +283,13 @@ export function callCompiled(
         }
         if (takenByValue(methodParameter)) return context.lowering.initialValueAddress(context, callArgument, context.programAnalysis.sizeOfType(paramType, bind), paramType);
         return context.lowering.argAddr(context, callArgument, context.programAnalysis.sizeOfType(paramType, bind), paramType, methodParameter.readOnlyRef === true, spills);
+    };
+    const methodArgumentOperands = cm.functionParameters.map((methodParameter, methodParameterIndex) => {
+        const callArgument = callArguments[methodParameterIndex] ?? methodParameter.defaultValue;
+        if (!callArgument) {
+            throw new Error(`${type.name}::${method} is missing required argument ${methodParameterIndex + 1}`);
+        }
+        return beforeTarget(context, callArgument, lowerArgument(methodParameter, callArgument), methodParameter.isAddr ? WatNodeType.I32 : WatNodeType.I64, takenByValue(methodParameter) ? context.programAnalysis.sizeOfType(methodParameter.concreteType ?? methodParameter.type, bind) : 0);
     });
     // a returned reference to a scalar could point into a slot, which is read back and done with once the call ends; one to a struct cannot.
     if (spills.size && cm.retKind === WatNodeType.I32 && !(cm.retType && context.programAnalysis.isAggregateType(cm.retType))) {

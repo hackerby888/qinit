@@ -210,7 +210,9 @@ export function constReferenceTarget(context: FunctionEmissionContext, argument:
 
         if (!slots.has(local.name)) {
             const slot = context.lowering.allocateScratchSlotNode(context, 8);
-            context.lines.push(`    ${watIr.serializeWatNode(watIr.rawStore("i64.store", null, slot, context.lowering.lowerValueExpression(context, local)))}`);
+            // the reference names the variable, so the target of an assignment still changes what it reads.
+            const lines = context.waitingTarget?.right === argument ? context.waitingTarget.naming : context.lines;
+            lines.push(`    ${watIr.serializeWatNode(watIr.rawStore("i64.store", null, slot, context.lowering.lowerValueExpression(context, local)))}`);
             slots.set(local.name, slot);
         }
 
@@ -323,4 +325,31 @@ export function aheadOfExpression(context: FunctionEmissionContext, value: strin
 
     context.lines.push(`    (local.set $${held} ${value})`);
     return `(local.get $${held})`;
+}
+
+/** An address computed here and kept, for the lines that follow. */
+export function keptAddress(context: FunctionEmissionContext, address: string): string {
+    const held = context.lowering.allocateTemporaryLocalName(context);
+
+    context.lines.push(`    (local.set $${held} ${address})`);
+    return `(local.get $${held})`;
+}
+
+/** An argument as its call takes it. The right side of an assignment through a declared operator is complete before the target is evaluated: it is kept here, a class taken by value as a copy of `copiedSize` bytes, and the target follows. */
+export function beforeTarget(context: FunctionEmissionContext, argument: Expression, lowered: string, wasmType: WatNodeType, copiedSize = 0): string {
+    const waiting = context.waitingTarget;
+
+    if (waiting?.right !== argument || context.asking) return lowered;
+
+    let kept = wasmType === WatNodeType.I32 ? keptAddress(context, lowered) : aheadOfExpression(context, lowered);
+
+    if (copiedSize) {
+        const copy = context.lowering.allocateScratchSlot(context, copiedSize);
+        context.lines.push(`    (call $copyMem ${copy} ${kept} (i32.const ${copiedSize}))`);
+        kept = copy;
+    }
+
+    context.lines.push(...waiting.naming);
+    context.waitingTarget = undefined;
+    return kept;
 }

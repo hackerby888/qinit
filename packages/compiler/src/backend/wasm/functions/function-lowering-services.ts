@@ -23,7 +23,7 @@ import { emitThisCall } from "../calls/this-call";
 import { compileLibraryFunctionInstance } from "../calls/library-function-compiler";
 import { emitDiscardedExpression, emitIncrementOrDecrement } from "../expressions/discarded-expression";
 import { lowerBinaryExpression } from "../expressions/binary-expression";
-import { emitAssignment, narrowLocalValue, newValueTmp } from "../expressions/assignment";
+import { emitAssignment, narrowLocalValue, newValueTmp, rightSideFirst } from "../expressions/assignment";
 import { emitCallStatement } from "../calls/statement-call";
 import { emitCompound, emitScratchpadReleases } from "../statements/compound-emitter";
 
@@ -48,6 +48,7 @@ export const FUNCTION_LOWERING_SERVICES: FunctionLoweringServices = {
     emitArrayInitializer,
     emitAssetIter,
     emitAssignment,
+    rightSideFirst,
     emitCallStatement,
     emitCallValueIr,
     emitCompound,

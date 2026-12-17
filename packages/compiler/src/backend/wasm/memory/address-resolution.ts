@@ -3,7 +3,7 @@ import { ProgramAnalysis } from "../../../semantics/program-analysis";
 import { StructLayout, FieldLayout, FunctionEmissionContext, ResolvedAddress, EMPTY_TEMPLATE_BINDINGS, ResolvedLvalue } from "../types";
 import type { TypeSpec, Expression, StructDecl, Span } from "../../../ast";
 import { addressAtOffset } from "./memory-operations";
-import { addressPointedAt, isScalarValueSlot, pointeeOf } from "./reference-arguments";
+import { addressPointedAt, isScalarValueSlot, keptAddress, pointeeOf } from "./reference-arguments";
 // lvalue addressing
 export function isStateAccessor(
     expression: Expression,
@@ -500,12 +500,7 @@ export function withHeldLvalue<Result>(context: FunctionEmissionContext, operand
     if (!target) return use(null);
 
     // an address that calls something is computed once and kept, or reading through it and then writing through it would call twice.
-    if (target.addr.includes("(call")) {
-        const held = context.lowering.allocateTemporaryLocalName(context);
-
-        context.lines.push(`    (local.set $${held} ${target.addr})`);
-        target = { ...target, addr: `(local.get $${held})` };
-    }
+    if (target.addr.includes("(call")) target = { ...target, addr: keptAddress(context, target.addr) };
 
     const holding = (context.heldLvalues ??= new Map());
     holding.set(operand, target);

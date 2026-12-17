@@ -15,6 +15,7 @@ export interface FunctionLoweringServices {
     emitArrayInitializer: typeof import("./function-emitter").emitArrayInitializer;
     emitAssetIter: typeof import("../calls/containers").emitAssetIter;
     emitAssignment: typeof import("../expressions/assignment").emitAssignment;
+    rightSideFirst: typeof import("../expressions/assignment").rightSideFirst;
     emitCallStatement: typeof import("../calls/statement-call").emitCallStatement;
     emitCallValueIr: typeof import("../calls/value-call").emitCallValueIr;
     emitCompound: typeof import("../statements/compound-emitter").emitCompound;

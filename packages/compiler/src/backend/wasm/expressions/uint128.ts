@@ -92,10 +92,12 @@ export function sourceU128Result(
 }
 // Materialize a uint128 expression into a 16-byte slot (low@0, high@8); arithmetic and comparisons come from platform/uint128.h's own method bodies.
 export function lowerUint128Expression(context: FunctionEmissionContext, expression: Expression): watIr.WatNode {
+    const heldObject = context.heldLvalues?.get(expression);
+    if (heldObject) return watIr.rawWatNode(heldObject.addr, WatNodeType.I32, "lvalue address channel");
     if (expression.kind === AstKind.PAREN) return lowerUint128Expression(context, expression.expression);
     // an assignment is the object it wrote, evaluated once for both.
     if (expression.kind === AstKind.ASSIGN) {
-        return context.lowering.withHeldLvalue(context, expression.left, () => {
+        return context.lowering.rightSideFirst(context, expression, () => {
             context.lowering.emitAssignment(context, expression);
             return lowerUint128Expression(context, expression.left);
         });

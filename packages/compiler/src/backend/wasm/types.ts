@@ -4,6 +4,7 @@ import type { ProgramAnalysis } from "../../semantics/program-analysis";
 import type { Expression, TypeSpec } from "../../ast";
 import type { StructLayout, TemplateBindings } from "../../semantics/types";
 import type { QpiContextKind, WatValueType } from "../../shared/enums";
+import type { WatNode } from "./wat-ir";
 export * from "../../semantics/types";
 
 export interface FunctionEmissionContext {
@@ -64,6 +65,8 @@ export interface FunctionEmissionContext {
     inlineMethod?: boolean; // emitting a struct method inline into the caller — `return` is suppressed (the value flows via thisAddr)
     inlineReturnLabel?: string; // block used to implement return from an inlined ordinary struct method
     heldLvalues?: Map<Expression, ResolvedAddress>; // the operand of a compound assignment or an increment while it is lowered: resolved once, reused by every read of it
+    heldValues?: Map<Expression, WatNode>; // the number on the right of an assignment, read before the target is evaluated
+    waitingTarget?: { right: Expression; naming: string[] }; // the lines that evaluate the target of an assignment, until the operator that takes `right` has it as an argument
     materializedCalls?: Pick<WeakMap<object, ResolvedAddress>, "get" | "set">; // side-effecting aggregate calls are evaluated once per AST expression
     chosenOperators?: Map<Expression, ChosenOperator>; // by left operand: the operators chosen while one question is answered
     asking?: boolean; // a question is being answered (askOnly): nothing lowered now is kept

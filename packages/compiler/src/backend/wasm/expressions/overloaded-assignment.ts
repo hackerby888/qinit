@@ -19,10 +19,10 @@ export function tryEmitFreeCompoundAssignment(context: FunctionEmissionContext, 
     return expression.operator !== AssignOp.ASSIGN && chosenOperator(context, operatorName, operands).free !== null && emitOverloadedOperatorStatement(context, operatorName, operands);
 }
 
-/** Assign through the operator the class declared, for `=` and compound forms; a class declaring none keeps the memberwise copy the aggregate arm emits. */
-export function tryEmitOverloadedAssignment(context: FunctionEmissionContext, expression: AssignmentExpression, target: AssignmentTarget | null): boolean {
+/** The class of an assignment's target and the one, itself or a base, that declares the operator; null when none does. */
+export function declaredAssignment(context: FunctionEmissionContext, expression: AssignmentExpression, target: AssignmentTarget | null) {
     if (!target?.type) {
-        return false;
+        return null;
     }
 
     // Read the target's own type: resolving the left-hand side again would materialize a call emitAssignment has already emitted.
@@ -31,19 +31,28 @@ export function tryEmitOverloadedAssignment(context: FunctionEmissionContext, ex
     const targetType = declared ? context.programAnalysis.substInBindings(declared, bind) : null;
 
     if (targetType?.kind !== AstKind.NAME && targetType?.kind !== AstKind.TEMPLATE_INSTANCE) {
-        return false;
+        return null;
     }
 
     if (INTRINSIC_CLASSES.has(unqualifiedName(targetType.name))) {
-        return false;
+        return null;
     }
 
     const operatorName = `operator${expression.operator}`;
     const declarer = operatorOwner(context.programAnalysis, targetType.name, operatorName, 1, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
 
-    if (!declarer) {
+    return declarer ? { targetType, operatorName, declarer } : null;
+}
+
+/** Assign through the operator the class declared, for `=` and compound forms; a class declaring none keeps the memberwise copy the aggregate arm emits. */
+export function tryEmitOverloadedAssignment(context: FunctionEmissionContext, expression: AssignmentExpression, target: AssignmentTarget | null): boolean {
+    const declared = declaredAssignment(context, expression, target);
+
+    if (!declared || !target) {
         return false;
     }
+
+    const { targetType, operatorName, declarer } = declared;
 
     // A template base answers with its own instantiation; the assignment runs on that subobject.
     if (declarer.kind === AstKind.TEMPLATE_INSTANCE) {

@@ -10,7 +10,7 @@ import { describeShape } from "./call-shape";
 import { compileLibraryFunction } from "./library-function-compiler";
 import { alikeOverloads, rankOverloads, templateBindingsFor, templateTakes, type OverloadCandidate } from "./overload-ranking";
 import { unsupportedError } from "../../../semantics/unsupported";
-import { aheadOfExpression, bindingOf, callThenWriteBacks, takenAs, type ReferenceSpills } from "../memory/reference-arguments";
+import { aheadOfExpression, beforeTarget, bindingOf, callThenWriteBacks, takenAs, type ReferenceSpills } from "../memory/reference-arguments";
 // Build the args for a helper call (scalar args by value, reference/aggregate args by address).
 export function helperCallOps(
     context: FunctionEmissionContext,
@@ -23,21 +23,14 @@ export function helperCallOps(
             const argument = callArguments[parameterIndex] ?? parameter.defaultValue;
             if (!argument) throw new Error(`${info.sourceNamespace ?? info.label} is missing required argument ${parameterIndex + 1}`);
             if (parameter.isAddr) {
+                const size = context.programAnalysis.sizeOfType(parameter.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS);
                 // a null pointer is the address 0, not the address of a slot that holds 0.
-                if (argument.kind === AstKind.NULLPTR_LITERAL) return "(i32.const 0)";
-                if (parameter.byValAgg) return context.lowering.initialValueAddress(context, argument, context.programAnalysis.sizeOfType(parameter.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS), parameter.type);
-                return context.lowering.argAddr(
-                    context,
-                    argument,
-                    context.programAnalysis.sizeOfType(parameter.type, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS),
-                    parameter.type,
-                    parameter.readOnlyRef === true,
-                    spills,
-                );
+                const address = argument.kind === AstKind.NULLPTR_LITERAL ? "(i32.const 0)" : parameter.byValAgg ? context.lowering.initialValueAddress(context, argument, size, parameter.type) : context.lowering.argAddr(context, argument, size, parameter.type, parameter.readOnlyRef === true, spills);
+                return beforeTarget(context, argument, address, WatNodeType.I32, parameter.byValAgg ? size : 0);
             }
             const declared = context.programAnalysis.derefType(parameter.type);
             const value = narrowCast(context.lowering.emitValue(context, argument), declared.kind === AstKind.NAME ? declared.name : undefined);
-            return parameter.wasmType === WatNodeType.I32 ? `(i32.wrap_i64 ${value})` : value;
+            return beforeTarget(context, argument, parameter.wasmType === WatNodeType.I32 ? `(i32.wrap_i64 ${value})` : value, parameter.wasmType);
         })
         .join(" ");
     return { operands, spills };

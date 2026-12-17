@@ -42,8 +42,11 @@ export function emitReturnStatement(context: FunctionEmissionContext, statement:
         if (context.retPointer) {
             addr = pointerValue(context, statement.value);
         } else if (statement.value.kind === AstKind.ASSIGN) {
-            context.lowering.emitAssignment(context, statement.value);
-            addr = context.lowering.emitAddress(context, statement.value.left);
+            const assignment = statement.value;
+            addr = context.lowering.rightSideFirst(context, assignment, () => {
+                context.lowering.emitAssignment(context, assignment);
+                return context.lowering.emitAddress(context, assignment.left);
+            });
         } else {
             addr = context.lowering.emitAddress(context, statement.value);
             // a number stepped in place: the step runs, and the number is what is returned.

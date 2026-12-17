@@ -8,6 +8,8 @@ import { addrIr } from "./memory-operations";
 import { classOperandName, operatorUse, overloadedOperatorAddress } from "../expressions/operator-overload";
 // Address of an lvalue or a materializable aggregate. Returns null if not addressable.
 export function emitAddress(context: FunctionEmissionContext, expression: Expression): string | null {
+    const held = context.heldLvalues?.get(expression);
+    if (held) return held.addr;
     if (expression.kind === AstKind.IDENTIFIER && expression.name === "SELF") return "(call $self_id)";
     // an aggregate value-helper parameter is passed by address
     if (expression.kind === AstKind.IDENTIFIER) {
@@ -230,7 +232,8 @@ export function emitAddress(context: FunctionEmissionContext, expression: Expres
         const cached = context.materializedCalls?.get(expression);
         if (cached) return cached.addr;
 
-        const operatorAddress = overloadedOperatorAddress(context, use.name, use.operands);
+        const called = () => overloadedOperatorAddress(context, use.name, use.operands);
+        const operatorAddress = expression.kind === AstKind.ASSIGN ? context.lowering.rightSideFirst(context, expression, called) : called();
 
         if (operatorAddress) {
             const className = classOperandName(context, expression);

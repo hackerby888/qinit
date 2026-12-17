@@ -11,10 +11,10 @@ import * as watIr from "../wat-ir";
 
 type TemplateCallExpression = Expression & { kind: AstKind.TEMPLATE_CALL };
 
-const EFFECT_KINDS = new Set<AstKind>([AstKind.ASSIGN, AstKind.CALL, AstKind.TEMPLATE_CALL, AstKind.PREFIX_OP, AstKind.POSTFIX_OP]);
+export const EFFECT_KINDS = new Set<AstKind>([AstKind.ASSIGN, AstKind.CALL, AstKind.TEMPLATE_CALL, AstKind.PREFIX_OP, AstKind.POSTFIX_OP]);
 
 // sizeof never evaluates its operand, so nothing under it runs.
-function evaluatedOperands(expression: Expression): Expression[] {
+export function evaluatedOperands(expression: Expression): Expression[] {
     if (expression.kind === AstKind.SIZEOF_EXPR) return [];
 
     return subExpressions(expression).filter((operand): operand is Expression => !!operand);

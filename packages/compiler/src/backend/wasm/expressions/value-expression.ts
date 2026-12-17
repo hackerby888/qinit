@@ -37,6 +37,8 @@ function readLocalAs(context: FunctionEmissionContext, local: Expression & { kin
     return narrowCastIr(whole, castTypeName(context, context.programAnalysis.scalarStorageType(pointee)));
 }
 export function lowerValueExpression(context: FunctionEmissionContext, expression: Expression): watIr.WatNode {
+    const heldValue = context.heldValues?.get(expression);
+    if (heldValue) return heldValue;
     if (
         expression.kind === AstKind.MEMBER_ACCESS &&
         expression.member === "ptr" &&
@@ -375,11 +377,11 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
             return watIr.i64Constant(0);
         }
         case AstKind.ASSIGN: {
-            const use = operatorUse(expression);
-            const overloaded = use && tryLowerOverloadedOperator(context, use.name, expression.left, expression.right);
-            if (overloaded) return overloaded;
-            // the assignment runs, then what it wrote is read; the target is evaluated once for both.
-            return context.lowering.withHeldLvalue(context, expression.left, () => {
+            return context.lowering.rightSideFirst(context, expression, () => {
+                const use = operatorUse(expression);
+                const overloaded = use && tryLowerOverloadedOperator(context, use.name, expression.left, expression.right);
+                if (overloaded) return overloaded;
+                // the assignment runs, then what it wrote is read; the target is evaluated once for both.
                 context.lowering.emitAssignment(context, expression);
                 return lowerValueExpression(context, expression.left);
             });
