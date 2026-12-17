@@ -7,7 +7,7 @@ import { reportUnsupported } from "../../../semantics/unsupported";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { TypeSpec, Expression, VariableDecl } from "../../../ast";
 import * as watIr from "../wat-ir";
-import { operatorUse, tryLowerOverloadedOperator } from "./operator-overload";
+import { operatorResultType, operatorUse, tryLowerOverloadedOperator } from "./operator-overload";
 // value (rvalue) codegen — produces an i64
 
 // A cast names its target type, which inside an instantiated method can be a template parameter.
@@ -403,6 +403,9 @@ export function aggOperand(
     const operand = () => {
         const resolvedAddress = context.lowering.resolveExpressionAddress(context, expression);
         if (resolvedAddress) return resolvedAddress.size > 8 ? { addr: resolvedAddress.addr, size: resolvedAddress.size } : null;
+        // an operator that returns a reference to a number has an address too, and is compared as a number.
+        const handedBack = operatorResultType(context, expression);
+        if (handedBack && !context.programAnalysis.isAggregateType(handedBack)) return null;
         const emittedAddress = context.lowering.emitAddress(context, expression);
         return emittedAddress ? { addr: emittedAddress, size: 32 } : null;
     };

@@ -638,6 +638,7 @@ function chosenResultType(context: FunctionEmissionContext, operatorName: string
 
 /** The type an expression has when an operator a class declares takes it; null when the built-in operator applies. Emits nothing. */
 export function operatorResultType(context: FunctionEmissionContext, expression: Expression): TypeSpec | null {
+    if (expression.kind === AstKind.PAREN) return operatorResultType(context, expression.expression);
     const use = operatorUse(expression);
 
     return use ? chosenResultType(context, use.name, use.operands) : null;

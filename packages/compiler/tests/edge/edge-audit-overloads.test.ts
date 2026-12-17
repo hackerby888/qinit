@@ -839,6 +839,7 @@ const BY_VALUE: Rows = {
 
 // an operator is a function its class declares: the body is picked on every operand, a member and a non-member of one name are one overload set, and the result has the type the body declares.
 const OPERATORS: Rows = {
+    "a result that refers to a number, compared": [["struct Gate { uint64 kept; uint64& operator<<(uint64 n) { kept += n; return kept; } };", "static uint64 step(uint64& c) { c += 1; return c; }"], `uint64 c = 0; Gate gate; gate.kept = 4; ${result("((gate << step(c)) == 5) * 10 + c")}`, 11n],
     "subscript by width": [["struct Box { uint64 kept; uint64 operator[](uint8 i) const { return 1; } uint64 operator[](uint64 i) const { return 2; } };"], `uint8 small = 1; uint64 big = 1; Box box; ${result("box[small] * 10 + box[big]")}`, 12n],
     "subscript by class": [["struct Box { uint64 kept; uint64 operator[](const id& who) const { return 1; } uint64 operator[](uint64 i) const { return 2; } };"], `Box box; id who = SELF; ${result("box[who] * 10 + box[5]")}`, 12n],
     "subscript written through": [["struct Box { uint64 a; uint64 b; uint64& operator[](uint64 i) { if (i == 0) return a; return b; } };"], `Box box; box.a = 1; box.b = 2; box[1] = 7; ${result("box.a * 10 + box.b")}`, 17n],
