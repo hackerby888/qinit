@@ -85,9 +85,8 @@ export async function runContractTesting(
     let sim: QubicSimulator;
     let handles: Record<number, Contract> = {};
     let runner: WebAssembly.Instance;
-    // runner-side copies of unshared contract states by slot, and the ones the test may have written since the last push
+    // runner-side copies of unshared contract states by slot
     const shadows = new Map<number, { dst: number; len: number }>();
-    const shadowsToPush = new Set<number>();
 
     const mem = () => new Uint8Array((runner.exports.memory as WebAssembly.Memory).buffer);
     const read = (off: number, len: number) => mem().slice(off >>> 0, (off >>> 0) + (len >>> 0));
@@ -172,7 +171,6 @@ export async function runContractTesting(
         syncClockFromRunner();
         handles = {};
         shadows.clear();
-        shadowsToPush.clear();
         for (const [idx, wasm] of Object.entries(contracts)) {
             const shared = sharedSlots.has(Number(idx));
             if (shared && !runnerMemory()) throw new Error(`gtest: contract slot ${idx} is a shared-memory build but the runner is not instantiated yet`);
@@ -188,16 +186,13 @@ export async function runContractTesting(
     // a host call that runs contract code pushes first and pulls after; a skipped pull leaves a stale shadow that the
     // next push writes back over the engine, since a push treats every difference as a test write.
     const pushShadowsToEngine = () => {
-        if (shadowsToPush.size === 0) return;
-        for (const slot of shadowsToPush) {
-            const shadow = shadows.get(slot);
+        for (const [slot, shadow] of shadows) {
             const contract = handles[slot];
-            if (shadow && contract) copyChangedChunks(mem().subarray(shadow.dst, shadow.dst + shadow.len), contract.stateView(shadow.len));
+            if (contract) copyChangedChunks(mem().subarray(shadow.dst, shadow.dst + shadow.len), contract.stateView(shadow.len));
         }
-        shadowsToPush.clear();
     };
 
-    // every shadow is refreshed so a cached getState() pointer stays current, then pending, as the test may write through it
+    // every shadow is refreshed so a cached getState() pointer stays current; the test may write through it at any time, so every push compares them all
     const FULL_COPY_MAX_BYTES = 4 << 20;
     const pullShadowsFromEngine = () => {
         for (const [slot, shadow] of shadows) {
@@ -208,7 +203,6 @@ export async function runContractTesting(
             } else {
                 pullShadow(shadow, contract);
             }
-            shadowsToPush.add(slot);
         }
     };
 
@@ -548,7 +542,6 @@ export async function runContractTesting(
                 }
             }
             shadows.set(slot, { dst, len: len >>> 0 });
-            shadowsToPush.add(slot);
         },
 
         q_number_of_shares: (assetPtr: number, ownershipPtr: number, possessionPtr: number): bigint =>

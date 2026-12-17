@@ -336,6 +336,12 @@ TEST(HarnessProbe, StateWriteReachesTheContract)
     EXPECT_EQ(t.read(), 42ull);
     EXPECT_TRUE(t.set(user, 7));
     EXPECT_EQ(t.state().value, 7ull);
+
+    // a pointer kept from before writes through, also right after a function call
+    auto& kept = t.state();
+    EXPECT_EQ(t.read(), 7ull);
+    kept.value = 9;
+    EXPECT_EQ(t.read(), 9ull);
 }
 
 TEST(HarnessProbe, SystemEpochAndTickReachTheContract)
