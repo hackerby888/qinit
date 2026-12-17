@@ -141,7 +141,7 @@ export function lowerValueExpression(context: FunctionEmissionContext, expressio
                 return watIr.i64Constant(0);
             }
             // A named constant: enum constant or constexpr, incl. qualified Type::NAME. The reference's scope decides, so qpi.h's NULL_INDEX is not rebound.
-            const resolvedConstant = context.programAnalysis.resolveConstInScope(expression.name, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, {
+            const resolvedConstant = expression.namesParameter ? null : context.programAnalysis.resolveConstInScope(expression.name, context.thisBind ?? EMPTY_TEMPLATE_BINDINGS, {
                 sourceNamespace: context.sourceNamespace,
                 usingNamespaces: context.usingNamespaces ?? [],
             });

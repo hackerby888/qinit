@@ -1,7 +1,7 @@
 import { AstKind } from "../shared/enums";
 import { SCALAR_SIZE, SIGNED_SCALARS } from "../shared/scalar-sizes";
 import { ClassTemplate, StructLayout, EMPTY_TEMPLATE_BINDINGS, TemplateBindings } from "./types";
-import type { TypeSpec, Declaration, StructDecl, VariableDecl } from "../ast";
+import type { TypeSpec, Declaration, EnumDecl, StructDecl, VariableDecl } from "../ast";
 import type { ProgramAnalysis } from "./program-analysis";
 
 export function instantiateTemplate(
@@ -114,6 +114,7 @@ export function instantiateTemplateBindings(
 
 export function withStaticConsts(programAnalysis: ProgramAnalysis, templateDeclaration: ClassTemplate, templateBindings: TemplateBindings): TemplateBindings {
     for (const member of templateDeclaration.members) {
+        if (member.kind === AstKind.ENUM && member.scopePath) bindEnumerators(programAnalysis, member, member.scopePath, templateBindings);
         if (member.kind !== AstKind.VARIABLE) continue;
         const variableDeclaration = member as VariableDecl;
         if (
@@ -129,6 +130,16 @@ export function withStaticConsts(programAnalysis: ProgramAnalysis, templateDecla
         }
     }
     return templateBindings;
+}
+
+// the enumerators of one instance, whose values can name what it binds.
+function bindEnumerators(programAnalysis: ProgramAnalysis, { name, isClass, members }: EnumDecl, path: string, templateBindings: TemplateBindings): void {
+    let next = 0n;
+    for (const member of members) {
+        const value = member.value ? programAnalysis.evalConstBig(member.value, templateBindings) : next;
+        for (const scope of [...(name ? [`${path}${name}::`] : []), ...(isClass ? [] : [path])]) templateBindings.values.set(`${scope}${member.name}`, value);
+        next = value + 1n;
+    }
 }
 
 export function layoutOfTemplate(programAnalysis: ProgramAnalysis, name: string, callArguments: TypeSpec[], parent: TemplateBindings): StructLayout {
@@ -322,6 +333,7 @@ export function bindContainer(
         if (member.kind === AstKind.STRUCT && (member as StructDecl).name && (member as StructDecl).hasBody !== false)
             out.structs.set((member as StructDecl).name, member as StructDecl);
         else if (member.kind === AstKind.TYPEDEF_DECL && !out.types.has((member as any).name)) out.types.set((member as any).name, (member as any).type);
+        else if (member.kind === AstKind.ENUM && member.scopePath) bindEnumerators(programAnalysis, member, member.scopePath, out);
     }
     // Evaluate static constexpr members needed by dependent array sizes.
     for (const templateMember of templateDeclaration.members) {

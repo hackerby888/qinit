@@ -10,7 +10,7 @@ export type { ValidateDiagnostic } from "./validator-context";
 export function validateAndDesugarBase(translationUnit: { declarations: Declaration[] }): ValidateDiagnostic[] {
     // Name resolution first: block-scoped declarations are alpha-renamed so every later stage —
     // this validator, the analyzer and the flat wasm local set — sees one name per binding (F217).
-    resolveBlockScopes(translationUnit.declarations);
+    resolveBlockScopes(translationUnit.declarations, [], "");
     const value = new Validator();
     value.referenceReturns = referenceReturns(translationUnit.declarations);
     value.runTopLevel(translationUnit.declarations);

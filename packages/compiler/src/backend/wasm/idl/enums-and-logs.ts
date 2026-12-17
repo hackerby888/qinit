@@ -25,18 +25,12 @@ export function contractEnums(prepared: PreparedContractModule): ContractEnum[] 
         }
         // Registration followed the alias chain and stored the scalar, so the kind is read from there; an enum nested in a struct is keyed under the struct.
         const scope = prepared.programAnalysis.namespaceContextOf(enumDeclaration).sourceNamespace;
-        const stored = prepared.programAnalysis.enumUnderlying.get(scope ? `${scope}::${name}` : name) ?? prepared.programAnalysis.enumUnderlying.get(name);
+        const key = `${enumDeclaration.scopePath ?? (scope ? `${scope}::` : "")}${name}`;
+        const stored = prepared.programAnalysis.enumUnderlying.get(key) ?? prepared.programAnalysis.enumUnderlying.get(name);
         const underlyingName = stored?.kind === AstKind.NAME ? stored.name : "sint32";
         const underlying = scalarKindForName(underlyingName) ?? AbiScalarKind.SINT32;
-        const members: Record<string, string> = {};
-
-        for (const member of enumDeclaration.members) {
-            const value = prepared.programAnalysis.resolveConst(`${name}::${member.name}`) ?? prepared.programAnalysis.resolveConst(member.name);
-
-            if (value !== null) {
-                members[value.toString()] = member.name;
-            }
-        }
+        const members = enumMembers(prepared, key, enumDeclaration);
+        if (!members) continue;
 
         enums.push({
             name,
@@ -46,6 +40,24 @@ export function contractEnums(prepared: PreparedContractModule): ContractEnum[] 
     }
 
     return enums;
+}
+
+// null for an enum of a template whose values only an instance gives: it has no one table to print from.
+function enumMembers(prepared: PreparedContractModule, key: string, declaration: EnumDecl): Record<string, string> | null {
+    const members: Record<string, string> = {};
+
+    for (const member of declaration.members) {
+        let value: bigint | null;
+        try {
+            value = prepared.programAnalysis.resolveConst(`${key}::${member.name}`) ?? prepared.programAnalysis.resolveConst(member.name);
+        } catch {
+            return null;
+        }
+
+        if (value !== null) members[value.toString()] = member.name;
+    }
+
+    return members;
 }
 
 export function contractLogs(prepared: PreparedContractModule, builder: AbiTypeBuilder): ContractLog[] {

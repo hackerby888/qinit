@@ -122,11 +122,13 @@ export function evalQualifiedConst(programAnalysis: ProgramAnalysis, typeName: s
         members = type.struct.members;
     } else if (type.kind === AstKind.NAME) {
         const structDeclaration = programAnalysis.structByName(type.name, templateBindings);
-        if (!structDeclaration) return null;
+        // an alias of an enum names its enumerators too.
+        if (!structDeclaration) return type.name !== typeName && programAnalysis.enumNames.has(type.name) ? programAnalysis.resolveConst(`${type.name}::${member}`, templateBindings) : null;
         members = structDeclaration.members;
     }
     if (!members) return null;
     for (const memberDeclaration of members) {
+        if (memberDeclaration.kind === AstKind.ENUM && memberDeclaration.scopePath && !memberDeclaration.isClass && memberDeclaration.members.some(({ name }) => name === member)) return tb.values.get(`${memberDeclaration.scopePath}${member}`) ?? null;
         if (memberDeclaration.kind !== AstKind.VARIABLE) continue;
         const variableDeclaration = memberDeclaration as VariableDecl;
         if (variableDeclaration.name === member && variableDeclaration.initializer) {

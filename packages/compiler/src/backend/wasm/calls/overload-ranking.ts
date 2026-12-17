@@ -45,9 +45,6 @@ function named(programAnalysis: ProgramAnalysis, type: TypeSpec, templateBinding
 
 const BOOL: TypeSpec = { kind: AstKind.NAME, name: "bool" };
 
-// ponytail: two enums of one name in two scopes count as one enum, as two structs of one name do; compare declarations once a name carries its scope.
-const unscoped = (name: string): string => name.slice(name.lastIndexOf(":") + 1);
-
 /** How well an argument type binds to a parameter type, by the ranking C++ uses, or null when C++ has no implicit conversion between the two. Expressed in width and signedness, so it holds for any scalar spelling; bool and an enum are types of their own. */
 export function conversionRank(programAnalysis: ProgramAnalysis, from: TypeSpec, to: TypeSpec): number | null {
     const target = programAnalysis.derefType(to);
@@ -55,7 +52,7 @@ export function conversionRank(programAnalysis: ProgramAnalysis, from: TypeSpec,
     const toEnum = programAnalysis.enumOf(target);
 
     // only the enum itself reaches an enum parameter, and a value of an `enum class` reaches nothing else.
-    if (toEnum) return fromEnum && unscoped(fromEnum.name) === unscoped(toEnum.name) ? CONVERSION_RANK.exact : null;
+    if (toEnum) return fromEnum?.name === toEnum.name ? CONVERSION_RANK.exact : null;
     if (fromEnum?.scoped) return null;
 
     const fromWidth = scalarWidth(programAnalysis, from);

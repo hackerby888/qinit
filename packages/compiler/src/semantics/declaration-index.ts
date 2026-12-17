@@ -1,4 +1,4 @@
-import { AstKind, BareNamePolicy, UnsupportedFeature } from "../shared/enums";
+import { AstKind, BareNamePolicy, BinaryOp, UnsupportedFeature } from "../shared/enums";
 import { SCALAR_SIZE } from "../shared/scalar-sizes";
 import { EMPTY_TEMPLATE_BINDINGS, NamespaceLookupContext } from "./types";
 import type {
@@ -6,6 +6,7 @@ import type {
     Expression,
     ClassTemplateDecl,
     Declaration,
+    EnumDecl,
     ExternBlockDecl,
     NamespaceDecl,
     StructDecl,
@@ -14,6 +15,7 @@ import type {
     TypedefDeclNode,
     VariableDecl,
 } from "../ast";
+import { binary, id, intLit } from "../ast";
 import type { ProgramAnalysis } from "./program-analysis";
 import { raiseUnsupported } from "./unsupported";
 
@@ -58,7 +60,7 @@ function bareNamePolicyFor(programAnalysis: ProgramAnalysis, name: string, scope
     return requested;
 }
 
-/** The keys a scoped name may be indexed under, most specific first: as written, the scopes it can be reached from, then the bare tail a using gave it. */
+/** The keys a scoped name may be indexed under, most specific first: as written, the scopes it can be reached from, then its tail, which a using or a name written through its own contract gave it. */
 export function scopedLookupKeys(name: string, context: NamespaceLookupContext = { usingNamespaces: [] }): string[] {
     const keys: string[] = [];
     const add = (key: string) => {
@@ -73,10 +75,8 @@ export function scopedLookupKeys(name: string, context: NamespaceLookupContext =
         add(`${usingNamespace}::${name}`);
     }
 
-    const separator = name.lastIndexOf("::");
-    if (separator >= 0) {
-        add(name.slice(separator + 2));
-    }
+    for (let separator = name.indexOf("::"); separator >= 0; separator = name.indexOf("::", separator + 2)) add(name.slice(separator + 2));
+
     return keys;
 }
 
@@ -214,10 +214,12 @@ export function registerTopLevelDeclarations(
             }
             // file-scope structs can still nest constants/enums (e.g. a contract's static constexpr)
             programAnalysis.collectConstants(structDeclaration.members);
+            collectInnerNames(programAnalysis, structDeclaration.members);
         } else if (declaration.kind === AstKind.CLASS_TEMPLATE) {
             const ct = declaration as any;
             programAnalysis.captureMemberNamespaceContexts(ct.members, lookupContext);
             if (ct.hasBody === false) continue;
+            collectInnerNames(programAnalysis, ct.members);
             // Keep the primary template and index each partial specialization separately.
             const templateDeclaration = {
                 params: ct.params,
@@ -397,6 +399,29 @@ export function collectConstants(programAnalysis: ProgramAnalysis, members: Decl
     }
 }
 
+/** Registers the enums and the constants of structs, at any depth, that the name pass gave a path of their own. */
+export function collectInnerNames(programAnalysis: ProgramAnalysis, members: Declaration[]): void {
+    for (const member of members) {
+        if (member.kind === AstKind.STRUCT || member.kind === AstKind.CLASS_TEMPLATE) collectInnerNames(programAnalysis, member.members);
+        else if (member.kind === AstKind.ENUM && member.scopePath) collectInnerEnum(programAnalysis, member, member.scopePath);
+        else if (member.kind === AstKind.VARIABLE && member.scopePath) programAnalysis.collectConstant(member);
+    }
+}
+
+// each enumerator is kept as a constant with its expression, since in a template it can name a parameter that only an instance binds.
+function collectInnerEnum(programAnalysis: ProgramAnalysis, declaration: EnumDecl, path: string): void {
+    const { name, isClass, underlyingType, span } = declaration;
+    const type: TypeSpec = name ? { kind: AstKind.NAME, name: `${path}${name}` } : (underlyingType ?? { kind: AstKind.NAME, name: "sint32" });
+    const paths = [...(name ? [`${path}${name}::`] : []), ...(isClass ? [] : [path])];
+    let next = intLit("0");
+
+    programAnalysis.collectEnum({ ...declaration, members: [] });
+    for (const member of declaration.members) {
+        for (const scopePath of paths) programAnalysis.collectConstant({ kind: AstKind.VARIABLE, name: member.name, type, initializer: member.value ?? next, isConstexpr: true, scopePath, span } as VariableDecl);
+        next = binary(id(`${paths[0]}${member.name}`), BinaryOp.ADD, intLit("1"));
+    }
+}
+
 /** Keeps a body beside every other body of its name in one class, in the order they are written. */
 export function keepMethodBody<Owner>(table: Map<Owner, Map<string, FunctionTemplateDecl[]>>, owner: Owner, name: string, definition: FunctionTemplateDecl): void {
     let bodies = table.get(owner);
@@ -414,12 +439,18 @@ export function registerLibFnTemplate(programAnalysis: ProgramAnalysis, key: str
     else programAnalysis.libFnTemplates.set(key, [fn]);
 }
 
+// a name of the file has its bare spelling until a contract declares one of that name.
+function policyOfPath(path: string, requested: BareNamePolicy): BareNamePolicy {
+    return path === "::" ? requested : BareNamePolicy.SKIP;
+}
+
 export function collectConstant(
     programAnalysis: ProgramAnalysis,
     variableDeclaration: VariableDecl,
     scopePrefix = "",
     barePolicy: BareNamePolicy = BareNamePolicy.OVERWRITE,
 ): void {
+    if (variableDeclaration.scopePath) [scopePrefix, barePolicy] = [variableDeclaration.scopePath, policyOfPath(variableDeclaration.scopePath, barePolicy)];
     if (variableDeclaration.initializer && (variableDeclaration.isConstexpr || variableDeclaration.type.kind === AstKind.CONST)) {
         // One ownership decision for the whole declaration, not one per table, or the first table's claim
         // silently settles it for the rest. User constants shadow seeded qpi.h constants of the same name.
@@ -455,6 +486,7 @@ export function collectEnum(
         name?: string;
         underlyingType?: TypeSpec;
         isClass?: boolean;
+        scopePath?: string;
         members: {
             name: string;
             value?: Expression;
@@ -463,10 +495,14 @@ export function collectEnum(
     scopePrefix = "",
     barePolicy: BareNamePolicy = BareNamePolicy.OVERWRITE,
 ): void {
+    if (type.scopePath) [scopePrefix, barePolicy] = [type.scopePath, policyOfPath(type.scopePath, barePolicy)];
     if (type.name) {
-        for (const key of scopedKeys(scopePrefix, type.name)) {
-            programAnalysis.enumNames.add(key);
+        for (const key of ownedKeys(scopePrefix, type.name, barePolicy)) {
+            programAnalysis.enumNames.set(key, `${scopePrefix}${type.name}`);
             if (type.isClass) programAnalysis.scopedEnums.add(key);
+            else programAnalysis.scopedEnums.delete(key);
+            programAnalysis.enumSize.delete(key);
+            programAnalysis.enumUnderlying.delete(key);
         }
     }
     if (type.name && type.underlyingType?.kind === AstKind.NAME) {
@@ -488,7 +524,7 @@ export function collectEnum(
         // A named enum owns its members (Code::X); an unnamed one's belong to the surrounding scope
         // (Ch::K) — hence `scopePrefix`. Both stay reachable bare for using-directives.
         const claimsBare = bareNamePolicyFor(programAnalysis, member.name, scopePrefix, barePolicy) !== BareNamePolicy.SKIP;
-        const memberScopes = type.name ? [...new Set([...scopedKeys(scopePrefix, `${type.name}::`), scopePrefix, ""])] : [...new Set([scopePrefix, ""])];
+        const memberScopes = type.name ? [...new Set([...ownedKeys(scopePrefix, `${type.name}::`, barePolicy), scopePrefix, ""])] : [...new Set([scopePrefix, ""])];
         for (const scope of memberScopes) {
             const key = `${scope}${member.name}`;
             // `scope === ""` is the bare key only when the enum is not itself at file scope; when it is,

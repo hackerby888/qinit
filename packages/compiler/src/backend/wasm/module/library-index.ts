@@ -28,7 +28,7 @@ export interface LibrarySymbolIndex {
     enumSize: Map<string, number>;
     enumUnderlying: Map<string, TypeSpec>;
     enumConstType: Map<string, TypeSpec>;
-    enumNames: Set<string>;
+    enumNames: Map<string, string>;
     enumOwner: Map<string, TypeSpec>;
     scopedEnums: Set<string>;
     templateMethods: Map<string, Map<string, FunctionTemplateDecl>>;
@@ -69,7 +69,7 @@ export function registerLibraryMetadata(programAnalysis: ProgramAnalysis, librar
     for (const [typeName, enumStorageSize] of libraryTypes.enumSize) programAnalysis.enumSize.set(typeName, enumStorageSize);
     for (const [typeName, enumUnderlyingType] of libraryTypes.enumUnderlying) programAnalysis.enumUnderlying.set(typeName, enumUnderlyingType);
     for (const [typeName, enumValueType] of libraryTypes.enumConstType) programAnalysis.enumConstType.set(typeName, enumValueType);
-    for (const enumName of libraryTypes.enumNames) programAnalysis.enumNames.add(enumName);
+    for (const [enumName, declared] of libraryTypes.enumNames) programAnalysis.enumNames.set(enumName, declared);
     for (const [enumeratorName, enumType] of libraryTypes.enumOwner) programAnalysis.enumOwner.set(enumeratorName, enumType);
     for (const enumName of libraryTypes.scopedEnums) programAnalysis.scopedEnums.add(enumName);
     for (const [className, methodsByName] of libraryTypes.templateMethods) programAnalysis.templateMethods.set(className, new Map(methodsByName));

@@ -156,7 +156,7 @@ export function checkGlobalVariable(validator: Validator, variableDeclaration: V
         if (variableDeclaration.initializer) {
             const value = evalIntegralConst(variableDeclaration.initializer, (name) => validator.constants.get(name) ?? null);
             if (value !== null) {
-                validator.constants.set(variableDeclaration.name, value);
+                validator.constants.set(`${variableDeclaration.scopePath ?? ""}${variableDeclaration.name}`, value);
             }
         }
         return;
@@ -295,7 +295,7 @@ export function checkStruct(validator: Validator, structDeclaration: StructDecl)
             flagHiddenTypeUses(variableUses, member.span);
             if (member.initializer && (member.isConstexpr || isConstType(member.type))) {
                 const value = evalIntegralConst(member.initializer, (name) => validator.constants.get(name) ?? null);
-                if (value !== null) validator.constants.set(member.name, value);
+                if (value !== null) validator.constants.set(`${member.scopePath ?? ""}${member.name}`, value);
             }
         }
         if (member.kind === AstKind.STRUCT) {
@@ -372,8 +372,9 @@ export function collectEnumConstants(
         names.add(member.name);
         const value = member.value ? evalIntegralConst(member.value, (name) => validator.constants.get(name) ?? null) : next;
         if (value !== null) {
-            validator.constants.set(member.name, value);
-            if (entry.name) validator.constants.set(`${entry.name}::${member.name}`, value);
+            const path = entry.scopePath ?? "";
+            validator.constants.set(`${path}${member.name}`, value);
+            if (entry.name) validator.constants.set(`${path}${entry.name}::${member.name}`, value);
             next = value + 1n;
         }
     }

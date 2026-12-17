@@ -2,6 +2,7 @@
 // per name per function means nothing resolved names against the block structure; renaming adds it.
 import { AstKind } from "../../shared/enums";
 import type { Declaration, Expression, FunctionDecl, FunctionTemplateDecl, Statement, TypeSpec, VariableDecl } from "../../ast";
+import { DeclaredScope } from "./declared-names";
 
 /** One block's bindings: the name as written -> the name it was given. */
 type Frame = Map<string, string>;
@@ -15,7 +16,9 @@ class FunctionScopes {
     private readonly readAsOuter = new Set<string>();
     constructor(
         private readonly taken: Set<string>,
-        private readonly outerNames: ReadonlySet<string>,
+        readonly outerNames: ReadonlySet<string>,
+        // the names outside every body; null for library code, which is spelled as it is written.
+        readonly declared: DeclaredScope | null,
     ) {}
 
     push(): void {
@@ -177,7 +180,11 @@ function renameExpression(expression: Expression | undefined, scopes: FunctionSc
     if (!expression) return;
     if (expression.kind === AstKind.IDENTIFIER) {
         const bound = scopes.resolve(expression.name);
-        if (bound === null) scopes.noteRead(expression.name);
+        if (bound === null) {
+            scopes.noteRead(expression.name);
+            if (scopes.declared?.namesParameter(expression.name)) expression.namesParameter = true;
+            expression.name = scopes.declared?.spell(expression.name) ?? expression.name;
+        }
         // inside a type the name is read as a constant: a local there keeps a name no constant has, so it is refused rather than taken for an outer constant.
         else if (inType && bound === expression.name) expression.name = `${bound}__blk0`;
         else if (bound !== expression.name) expression.name = bound;
@@ -210,6 +217,7 @@ function renameType(type: TypeSpec | undefined, scopes: FunctionScopes, asArgume
         case AstKind.NAME: {
             const bound = asArgument ? scopes.resolve(type.name) : null;
             if (bound !== null) type.name = bound === type.name ? `${bound}__blk0` : bound;
+            else type.name = scopes.declared?.spell(type.name) ?? type.name;
             break;
         }
         case AstKind.ARRAY:
@@ -230,6 +238,9 @@ function renameType(type: TypeSpec | undefined, scopes: FunctionScopes, asArgume
             break;
         case AstKind.REFERENCE:
             renameType(type.referentType, scopes);
+            break;
+        case AstKind.DEPENDENT_MEMBER:
+            renameType(type.base, scopes);
             break;
     }
 }
@@ -296,7 +307,11 @@ function resolveStatement(statement: Statement | undefined, scopes: FunctionScop
             break;
         case AstKind.DECLARATION: {
             const declaration = statement.declaration;
-            if (declaration.kind !== AstKind.VARIABLE) break;
+            if (declaration.kind !== AstKind.VARIABLE) {
+                scopes.declared?.declare([declaration], "");
+                resolveIn([declaration], scopes.outerNames, scopes.declared);
+                break;
+            }
             const variable = declaration as VariableDecl;
             const written = variable.name;
             // the type is read before the name it declares exists.
@@ -311,13 +326,23 @@ function resolveStatement(statement: Statement | undefined, scopes: FunctionScop
     }
 }
 
-function resolveFunction(fn: FunctionDecl | FunctionTemplateDecl, outerNames: ReadonlySet<string>): void {
-    if (!fn.body) return;
+function resolveFunction(fn: FunctionDecl | FunctionTemplateDecl, outerNames: ReadonlySet<string>, names: DeclaredScope | null): void {
     // a template lists its template parameters under `params`; the ones a body can shadow are its function parameters.
     const parameters = fn.kind === AstKind.FUNCTION_TEMPLATE ? (fn.functionParameters ?? []) : fn.params;
     const taken = new Set<string>(parameters.map((parameter) => parameter.name));
+    // what the function declares itself is seen in its body alone, so it goes into a scope of its own.
+    const declared = names && names.ofFunction(fn.name, fn.span.start);
+    if (fn.kind === AstKind.FUNCTION_TEMPLATE) declared?.declareParameters(fn.params);
+    const scopes = new FunctionScopes(taken, outerNames, declared);
+    if (declared) {
+        renameType(fn.returnType, new FunctionScopes(taken, outerNames, names));
+        for (const parameter of parameters) {
+            renameType(parameter.type, scopes);
+            renameExpression(parameter.defaultValue, scopes);
+        }
+    }
+    if (!fn.body) return;
     mentionedNames(fn.body, taken);
-    const scopes = new FunctionScopes(taken, outerNames);
     // parameters occupy the function's outermost scope: a top-level local of the same name redeclares one, which the validator reports.
     for (const parameter of parameters) scopes.declare(parameter.name);
     // The body's own compound statement is that same scope, not a nested one.
@@ -356,24 +381,42 @@ function collectOuterNames(declarations: Declaration[], into: Set<string>): void
     }
 }
 
-function resolveIn(declarations: Declaration[], outerNames: ReadonlySet<string>): void {
+function resolveIn(declarations: Declaration[], outerNames: ReadonlySet<string>, names: DeclaredScope | null): void {
     for (const declaration of declarations) {
+        const inside = names && names.of(declaration);
+        const scopes = new FunctionScopes(new Set(), outerNames, inside);
         switch (declaration.kind) {
             case AstKind.FUNCTION:
             case AstKind.FUNCTION_TEMPLATE:
-                resolveFunction(declaration, outerNames);
+                resolveFunction(declaration, outerNames, names);
                 break;
             case AstKind.FRIEND:
                 // a friend defined in the class has a body like any other function.
-                resolveIn([declaration.declaration], outerNames);
+                resolveIn([declaration.declaration], outerNames, names);
                 break;
             case AstKind.STRUCT:
             case AstKind.CLASS_TEMPLATE:
-                resolveIn(declaration.members, outerNames);
+                if (names) for (const base of declaration.bases) renameType(base, new FunctionScopes(new Set(), outerNames, names));
+                resolveIn(declaration.members, outerNames, inside);
                 break;
             case AstKind.NAMESPACE:
             case AstKind.EXTERN_BLOCK:
-                resolveIn(declaration.body, outerNames);
+                resolveIn(declaration.body, outerNames, inside);
+                break;
+            case AstKind.TYPEDEF_DECL:
+                if (names) renameType(declaration.type, scopes);
+                break;
+            case AstKind.VARIABLE:
+                if (!names) break;
+                renameType(declaration.type, scopes);
+                renameExpression(declaration.initializer, scopes);
+                break;
+            case AstKind.ENUM:
+                if (!names) break;
+                for (const member of declaration.members) renameExpression(member.value, scopes);
+                break;
+            case AstKind.STATIC_ASSERT_DECL:
+                if (names) renameExpression(declaration.condition, scopes);
                 break;
         }
     }
@@ -387,9 +430,12 @@ export function withWrittenNames(text: string): string {
 
 // resolve every function body in the translation unit, members and templates included.
 // a unit that holds only bodies, as a library impl file does, also passes the names its header declares.
-export function resolveBlockScopes(declarations: Declaration[], headerDeclarations: Declaration[] = []): void {
+// a contract's unit passes what its own enums and constants are spelled after: nothing, or the callee's name.
+export function resolveBlockScopes(declarations: Declaration[], headerDeclarations: Declaration[] = [], contractPrefix?: string): void {
     const outerNames = new Set<string>();
     collectOuterNames(headerDeclarations, outerNames);
     collectOuterNames(declarations, outerNames);
-    resolveIn(declarations, outerNames);
+    const names = contractPrefix === undefined ? null : new DeclaredScope();
+    names?.declare(declarations, contractPrefix!);
+    resolveIn(declarations, outerNames, names);
 }

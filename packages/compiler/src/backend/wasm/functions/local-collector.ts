@@ -2,6 +2,7 @@ import { AstKind, UnsupportedFeature, WatNodeType, type WatValueType } from "../
 import { SCALAR_SIZE, C_SCALAR_NAMES } from "../abi/tables";
 import { contextLeaves, isAutoType, memberCallReturnType, resolveAliasType, valueTypeName } from "../expressions/conversions";
 import { adviseUnsupported, reportUnsupported } from "../../../semantics/unsupported";
+import { collectInnerNames } from "../../../semantics/declaration-index";
 import { castInfo } from "../memory/address-resolution";
 import { FunctionEmissionContext, EMPTY_TEMPLATE_BINDINGS } from "../types";
 import type { Expression, TypeSpec, Statement, StructDecl, VariableDecl } from "../../../ast";
@@ -29,6 +30,7 @@ export function collectFunctionLocals(statement: Statement, context: FunctionEmi
             collectFunctionLocals(statement.body, context);
             break;
         case AstKind.DECLARATION: {
+            collectInnerNames(context.programAnalysis, [statement.declaration]);
             // Register function-local structs so their size and fields resolve.
             if (statement.declaration.kind === AstKind.STRUCT) {
                 const structDeclaration = statement.declaration as StructDecl;

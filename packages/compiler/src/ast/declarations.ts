@@ -94,6 +94,7 @@ export interface VariableDecl {
     kind: AstKind.VARIABLE;
     name: string;
     blockScopedFrom?: string; // the name as written, when block-scope resolution renamed this declaration
+    scopePath?: string; // a constant whose bare name is not its own: what stands before it, `Kit::`
     type: TypeSpec;
     initializer?: Expression;
     isConstexpr: boolean;
@@ -109,6 +110,7 @@ export interface EnumDecl {
     name?: string;
     underlyingType?: TypeSpec; // enum class Foo : uint8
     isClass: boolean;
+    scopePath?: string; // an enum whose bare name is not its own: what stands before it, `Kit::`
     members: EnumeratorDecl[];
     span: Span;
 }

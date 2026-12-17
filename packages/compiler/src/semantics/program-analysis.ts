@@ -69,7 +69,7 @@ export class ProgramAnalysis {
     enumSize: Map<string, number> = new Map(); // enum type name → storage size from its underlying type (enum class X : uint8 → 1)
     enumUnderlying: Map<string, TypeSpec> = new Map(); // enum type name → declared underlying scalar type
     enumConstType: Map<string, TypeSpec> = new Map(); // enumerator name → its enum/underlying scalar type
-    enumNames: Set<string> = new Set(); // every named enum type, for type-name resolution checks
+    enumNames: Map<string, string> = new Map(); // every name an enum is found under → its name with the scope that declares it
     enumOwner: Map<string, TypeSpec> = new Map(); // enumerator name → the named enum it is a value of
     scopedEnums: Set<string> = new Set(); // every `enum class`: its values convert to nothing but itself
     templateMethods: Map<string, Map<string, FunctionTemplateDecl>> = new Map(); // Class → method → out-of-class def

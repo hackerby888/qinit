@@ -31,7 +31,7 @@ export function scalarStorageType(programAnalysis: ProgramAnalysis, type: TypeSp
     return programAnalysis.enumNames.has(normalized.name) ? { ...normalized, name: "sint32" } : normalized;
 }
 
-/** The enum a type names, through its aliases, and whether it is an `enum class`; null for any other type. */
+/** The enum a type names, through its aliases, by the name its declaration has, and whether it is an `enum class`; null for any other type. */
 export function enumOf(programAnalysis: ProgramAnalysis, type: TypeSpec): { name: string; scoped: boolean } | null {
     let named = programAnalysis.derefType(type);
     for (let depth = 0; depth < 8 && named.kind === AstKind.NAME && !programAnalysis.enumNames.has(named.name); depth++) {
@@ -41,17 +41,17 @@ export function enumOf(programAnalysis: ProgramAnalysis, type: TypeSpec): { name
     }
     if (named.kind !== AstKind.NAME) return null;
     const key = scopedLookupKeys(named.name).find((candidate) => programAnalysis.enumNames.has(candidate));
-    return key === undefined ? null : { name: named.name, scoped: programAnalysis.scopedEnums.has(key) };
+    return key === undefined ? null : { name: programAnalysis.enumNames.get(key)!, scoped: programAnalysis.scopedEnums.has(key) };
 }
 
 /** The structs that declare an enum, whose friends an operand of it brings into the lookup of an operator. None for an enum of a namespace. */
-// ponytail: an enum named without its struct finds every struct that declares one of that name; compare declarations once a name carries its scope.
 export function enumDeclarers(programAnalysis: ProgramAnalysis, enumName: string): StructDecl[] {
     const scope = enumName.lastIndexOf("::");
+    const path = enumName.slice(0, scope < 0 ? 0 : scope + 2);
     const named = scope < 0 ? undefined : programAnalysis.structByName(enumName.slice(0, scope), EMPTY_TEMPLATE_BINDINGS);
     const structs = named ? [named] : [...programAnalysis.globalStructs.values(), ...programAnalysis.nested.values()];
 
-    return [...new Set(structs)].filter((struct) => struct.members.some((member) => member.kind === AstKind.ENUM && member.name === enumName.slice(scope < 0 ? 0 : scope + 2)));
+    return [...new Set(structs)].filter((struct) => struct.members.some((member) => member.kind === AstKind.ENUM && member.name === enumName.slice(path.length) && (member.scopePath ?? path) === path));
 }
 
 // what an operand of a constant is declared to be, as far as an operator written for an enum needs it.
@@ -86,12 +86,12 @@ function constantOperator(programAnalysis: ProgramAnalysis, operator: string, op
     const outside = [...programAnalysis.libFnOverloads, ...programAnalysis.libFnTemplates].flatMap(([key, declarations]): Declaration[] => (unscoped(key) === name ? declarations : []));
     const written = [...new Set([...friends, ...outside])];
     // two values of one enum have a built-in comparison, which only a function that takes the two by value hides.
-    const compared = COMPARISON_OPERATORS.has(operator) && unscoped(enums[0]) === unscoped(enums[1]);
+    const compared = COMPARISON_OPERATORS.has(operator) && enums[0] === enums[1];
     // a parameter of a template's own type takes either operand.
     const takes = (parameters: ParamDecl[], ownTypes: boolean) => parameters.length === operands.length && parameters.every((parameter, index) => {
-        const taken = programAnalysis.enumOf(parameter.type)?.name;
+        const taken = programAnalysis.enumOf(parameter.type)?.name ?? null;
 
-        return (ownTypes && !taken) || (unscoped(taken) === unscoped(enums[index]) && !(compared && parameter.type.kind === AstKind.REFERENCE));
+        return (ownTypes && !taken) || (taken === enums[index] && !(compared && parameter.type.kind === AstKind.REFERENCE));
     });
     const taking = written.filter((declaration): declaration is FunctionDecl => declaration.kind === AstKind.FUNCTION && unscoped(declaration.name) === name && takes(declaration.params, false));
     const template = written.some((declaration) => declaration.kind === AstKind.FUNCTION_TEMPLATE && unscoped(declaration.name) === name && takes(declaration.functionParameters ?? [], true));
@@ -217,6 +217,7 @@ export function evalConstBig(programAnalysis: ProgramAnalysis, expression: Expre
         case AstKind.IDENTIFIER: {
             const numericValue = templateBindings.values.get(expression.name);
             if (numericValue !== undefined) return numericValue;
+            if (expression.namesParameter) return unevaluable(expression, `'${expression.name}'`);
             const enclosingScope = programAnalysis.constantScopes[programAnalysis.constantScopes.length - 1];
             const resolvedConstant = enclosingScope
                 ? programAnalysis.resolveConstInScope(expression.name, templateBindings, {

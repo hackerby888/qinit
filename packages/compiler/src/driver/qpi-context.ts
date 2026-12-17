@@ -96,7 +96,7 @@ export function getQpiContext(headers: string): QpiContext {
         for (const [name, size] of implLibrary.enumSize) if (!coreLibrary.enumSize.has(name)) coreLibrary.enumSize.set(name, size);
         for (const [name, type] of implLibrary.enumUnderlying) if (!coreLibrary.enumUnderlying.has(name)) coreLibrary.enumUnderlying.set(name, type);
         for (const [name, type] of implLibrary.enumConstType) if (!coreLibrary.enumConstType.has(name)) coreLibrary.enumConstType.set(name, type);
-        for (const name of implLibrary.enumNames) coreLibrary.enumNames.add(name);
+        for (const [name, declared] of implLibrary.enumNames) coreLibrary.enumNames.set(name, declared);
         for (const [name, type] of implLibrary.enumOwner) if (!coreLibrary.enumOwner.has(name)) coreLibrary.enumOwner.set(name, type);
         for (const name of implLibrary.scopedEnums) coreLibrary.scopedEnums.add(name);
         mergeImplMethods(coreLibrary, implLibrary);
