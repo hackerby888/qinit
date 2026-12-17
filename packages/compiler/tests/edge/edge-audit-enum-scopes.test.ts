@@ -1,11 +1,12 @@
 // An enum and a constant belong to the scope that declares them: two scopes may have one of the same name, and a reader gets the one C++ finds, going outward from where it stands.
 import { beforeAll, describe, expect, test } from "bun:test";
 import { initK12 } from "@qinit/core";
+import { compileContractWithTypeScript, loadQpiHeader } from "../../src/index";
 import { DiagnosticSeverity } from "../../src/shared/enums";
 import { toolchainTest, wasiToolchain } from "../support/container-toolchains";
 import { edgeCompiler, edgeProbe } from "../support/edge-compile";
-import { clangBuilds, clangState } from "../support/parity-runner";
-import { HAS_CORE } from "../../../../test-utils/paths";
+import { clangBuilds, clangState, PARITY_ARENA_BYTES, PARITY_SLOT, runState } from "../support/parity-runner";
+import { CORE_PATH, HAS_CORE } from "../../../../test-utils/paths";
 
 const NAME = "OverEdge";
 const compile = edgeCompiler(NAME);
@@ -275,6 +276,42 @@ const CLANG_ONLY: Record<string, [members: string[], body: string, message: RegE
     "an enumerator of a specialized base": [[], `OverEdgeMore more; more.kept = 1; ${result("more.read()")}`, /authoritative body emitted a diagnostic: unknown identifier 'OVER_MID'/, 7n, ["template <typename T> struct OverEdgeHold { enum { OVER_MID = 2 }; T kept; };", "template <> struct OverEdgeHold<uint8> { enum { OVER_MID = 7 }; uint8 kept; };", "struct OverEdgeMore : OverEdgeHold<uint8> { uint64 read() const { return OVER_MID; } };"]],
 };
 
+const CODE = "enum class Code : uint8 { OK = 0, BAD = 1, LATE = 2 };";
+const OWN_CODE = "enum class Code : uint16 { OK = 0, BAD = 3 };";
+
+// a contract names what another contract declares.
+const CALLEE: Record<string, [callee: string[], caller: string[], body: string, expected: bigint, calleeFile?: string[], callerFile?: string[]]> = {
+    "the callee's beside its own": [[CODE], [OWN_CODE], result("static_cast<uint64>(Counter::Code::BAD) * 10 + static_cast<uint64>(Code::BAD)"), 13n],
+    "the callee's alone": [[CODE], [], result("static_cast<uint64>(Counter::Code::BAD)"), 1n],
+    "its width": [[CODE], [OWN_CODE], result("sizeof(Counter::Code) * 10 + sizeof(Code)"), 12n],
+    "a field of the callee's struct": [[CODE, "struct Part { Code code; uint8 more; };"], [OWN_CODE], result("sizeof(Counter::Part)"), 2n],
+    "a field written and read": [[CODE, "struct Part { Code code; uint8 more; };"], [OWN_CODE], `Counter::Part part; part.more = 9; part.code = Counter::Code::LATE; ${result("static_cast<uint64>(part.code) * 10 + part.more")}`, 29n],
+    "a helper of the callee": [[CODE, "static uint64 bad() { return static_cast<uint64>(Code::BAD); }"], [OWN_CODE], result("Counter::bad() * 10 + static_cast<uint64>(Code::BAD)"), 13n],
+    "a helper of the callee given its enum": [[CODE, "static uint64 of(Code a) { return static_cast<uint64>(a) + sizeof(a); }"], [OWN_CODE], result("Counter::of(Counter::Code::LATE)"), 3n],
+    "named twice through the callee": [[CODE], [OWN_CODE], result("static_cast<uint64>(Counter::Counter::Code::BAD)"), 1n],
+    "a plain enum": [["enum Code { C_OK = 0, C_BAD = 1 };"], ["enum Code { C_OK = 0, C_BAD = 3 };"], result("Counter::C_BAD * 100 + Counter::Code::C_BAD * 10 + C_BAD"), 113n],
+    "an unnamed enum": [["enum { LIM = 1 };"], ["enum { LIM = 3 };"], result("Counter::LIM * 10 + LIM"), 13n],
+    "a constant": [["static constexpr uint64 LIMIT = 1;"], ["static constexpr uint64 LIMIT = 3;"], result("Counter::LIMIT * 10 + LIMIT"), 13n],
+    "a constant alone": [["static constexpr uint64 LIMIT = 1;"], [], result("Counter::LIMIT"), 1n],
+    "a constant made of its neighbour": [["static constexpr uint64 LIMIT = 1;", "static constexpr uint64 TWICE = LIMIT * 2;"], ["static constexpr uint64 LIMIT = 3;", "static constexpr uint64 TWICE = LIMIT * 3;"], result("Counter::TWICE * 10 + TWICE"), 29n],
+    "a constant as an array's length": [["static constexpr uint64 LIMIT = 2;", "struct Part { uint8 list[LIMIT]; };"], ["static constexpr uint64 LIMIT = 3;"], result("sizeof(Counter::Part)"), 2n],
+    "a constant in a helper": [["static constexpr uint64 LIMIT = 1;", "static uint64 limit() { return LIMIT; }"], ["static constexpr uint64 LIMIT = 3;"], result("Counter::limit() * 10 + LIMIT"), 13n],
+    "an enum in a struct of the callee": [["struct Kit { enum class Code : uint8 { OK = 0, BAD = 1 }; Code code; uint8 more; };"], [OWN_CODE], result("static_cast<uint64>(Counter::Kit::Code::BAD) * 10 + sizeof(Counter::Kit)"), 12n],
+    "an alias of the caller": [[CODE], [OWN_CODE, "using Other = Counter::Code;"], result("static_cast<uint64>(Other::BAD) * 10 + sizeof(Other)"), 11n],
+    "an alias of the callee": [[CODE, "using Other = Code;"], [OWN_CODE], result("static_cast<uint64>(Counter::Other::BAD) * 10 + sizeof(Counter::Other)"), 11n],
+    "overloads of both": [[CODE], [OWN_CODE, "static uint64 which(Code a) { return 1; }", "static uint64 which(Counter::Code a) { return 2; }"], result("which(Counter::Code::BAD) * 10 + which(Code::BAD)"), 21n],
+    "a case label": [[CODE], [OWN_CODE], `switch (Counter::Code::BAD) { case Counter::Code::BAD: ${result("1")} break; default: ${result("2")} }`, 1n],
+    "a local": [[CODE], [OWN_CODE], `Counter::Code held = Counter::Code::LATE; ${result("sizeof(held) * 10 + static_cast<uint64>(held)")}`, 12n],
+    "the file's enum of the callee": [[], [], result("static_cast<uint64>(CounterCode::BAD)"), 1n, ["enum class CounterCode : uint8 { OK = 0, BAD = 1 };"]],
+    "the file's enum of the callee beside the caller's own": [["static uint64 bad() { return static_cast<uint64>(CounterCode::BAD); }"], ["enum class CounterCode : uint8 { OK = 0, BAD = 3 };"], result("Counter::bad() * 10 + static_cast<uint64>(CounterCode::BAD)"), 13n, ["enum class CounterCode : uint8 { OK = 0, BAD = 1 };"]],
+    "the file's struct of the callee": [[], [OWN_CODE], result("static_cast<uint64>(CounterKit::Code::BAD) * 10 + sizeof(CounterKit)"), 12n, ["struct CounterKit { enum class Code : uint8 { OK = 0, BAD = 1 }; Code code; uint8 more; };"]],
+    "the caller's file enum beside the callee's": [["enum class CallCode : uint8 { OK = 0, BAD = 1 };", "static uint64 bad() { return static_cast<uint64>(CallCode::BAD); }"], [], result("Counter::bad() * 10 + static_cast<uint64>(CallCode::BAD)"), 14n, [], ["enum class CallCode : uint8 { OK = 0, BAD = 4 };"]],
+    "an enum in a body of each": [["static uint64 pick() { enum class Shade : uint8 { MID = 4 }; return static_cast<uint64>(Shade::MID); }"], ["static uint64 pick() { enum class Shade : uint8 { MID = 7 }; return static_cast<uint64>(Shade::MID); }"], result("Counter::pick() * 10 + pick()"), 47n],
+    "an enum of a namespace of the callee": [["static uint64 mid() { return static_cast<uint64>(CounterSpace::Tone::MID); }"], ["enum class Tone : uint16 { NONE = 0, MID = 5 };"], result("Counter::mid() * 100 + static_cast<uint64>(CounterSpace::Tone::MID) * 10 + static_cast<uint64>(Tone::MID)"), 225n, ["namespace CounterSpace { enum class Tone : uint8 { NONE = 0, MID = 2 }; }"]],
+    "the file's enum of the callee given to its function": [["static uint64 of(CounterCode a) { return static_cast<uint64>(a) + sizeof(a); }"], [], result("Counter::of(CounterCode::BAD)"), 2n, ["enum class CounterCode : uint8 { OK = 0, BAD = 1 };"]],
+    "the file's enum of the callee returned to the caller's overloads": [["static CounterCode code() { return CounterCode::BAD; }"], ["static uint64 which(CounterCode a) { return 1; }", "static uint64 which(uint64 a) { return 2; }"], result("which(Counter::code())"), 1n, ["enum class CounterCode : uint8 { OK = 0, BAD = 1 };"]],
+};
+
 const errorsOf = (built: { diagnostics: Array<{ severity: DiagnosticSeverity; message: string }> }) => built.diagnostics.filter((diagnostic) => diagnostic.severity === DiagnosticSeverity.ERROR).map((diagnostic) => diagnostic.message).join("\n");
 
 describe.skipIf(!HAS_CORE)("edge audit — enums and constants of one name", () => {
@@ -319,6 +356,21 @@ describe.skipIf(!HAS_CORE)("edge audit — enums and constants of one name", () 
 
             toolchainTest(`${name}, as clang builds it`, wasiToolchain(), async () => {
                 expect((await clangState(NAME, contract(members, body, fileScope), "edge")).resultWord).toBe(expected);
+            });
+        }
+    });
+
+    describe("what a called contract declares", () => {
+        for (const [name, [calleeMembers, members, body, expected, calleeFile, callerFile]] of Object.entries(CALLEE)) {
+            test(name, async () => {
+                const options = { qpiHeader: loadQpiHeader(CORE_PATH), arenaSizeBytes: PARITY_ARENA_BYTES };
+                const called = { name: "Counter", source: contract(calleeMembers, result("0"), calleeFile), slot: PARITY_SLOT - 1 };
+                const callee = await compileContractWithTypeScript({ ...options, source: called.source, contractName: called.name, slot: called.slot });
+                expect(errorsOf(callee)).toBe("");
+
+                const caller = await compileContractWithTypeScript({ ...options, callees: [callee.idl!], calleeSources: [called], source: contract(members, body, callerFile), contractName: NAME, slot: PARITY_SLOT });
+                expect(errorsOf(caller)).toBe("");
+                expect(runState(caller.wasm).resultWord).toBe(expected);
             });
         }
     });

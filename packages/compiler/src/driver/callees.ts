@@ -6,6 +6,7 @@ import type { QpiContext } from "./qpi-context";
 import { scanUnterminatedSource } from "./diagnostics";
 import { parseContractSource, preprocessContractSource } from "./contract-frontend";
 import { resolveBlockScopes } from "../frontend/validation/block-scope-resolver";
+import { isContractStruct } from "../frontend/validation/declared-names";
 
 export interface CalleeContext {
     contractStructs: Map<string, StructDecl>;
@@ -53,16 +54,14 @@ export function collectCalleeContext(options: CompileOptions, qpi: QpiContext): 
         }
 
         // a callee is parsed but not validated here; its bodies are lowered all the same, so their block scopes are resolved.
-        resolveBlockScopes(unit.declarations);
+        resolveBlockScopes(unit.declarations, [], `${callee.name}::`);
         calleeTranslationUnits.push({ contractName: callee.name, declarations: unit.declarations });
         for (const declaration of unit.declarations) {
             if (declaration.kind !== AstKind.STRUCT) {
                 continue;
             }
             const struct = declaration;
-            const isContract =
-                struct.bases?.some((base) => base.kind === AstKind.NAME && base.name === "ContractBase") || struct.name === "CONTRACT_STATE_TYPE";
-            if (!isContract) {
+            if (!isContractStruct(struct)) {
                 // A callee's file-scope struct is visible to the caller in core's single translation unit, so it must resolve here or copies lower wrong.
                 if (struct.name) {
                     contractStructs.set(struct.name, struct);

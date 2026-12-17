@@ -3,7 +3,7 @@ import { EMPTY_TEMPLATE_BINDINGS, TemplateBindings } from "./types";
 import type { TypeSpec, Declaration, StructDecl, FunctionDecl, FunctionTemplateDecl, VariableDecl } from "../ast";
 import type { ProgramAnalysis } from "./program-analysis";
 import { raiseUnsupported, unsupportedError } from "./unsupported";
-import { followScopedTypedef, keepMethodBody, registerScoped } from "./declaration-index";
+import { collectInnerNames, followScopedTypedef, keepMethodBody, registerScoped } from "./declaration-index";
 
 export function collectNested(programAnalysis: ProgramAnalysis, contract: StructDecl): void {
     // The contract's nesting lands here, after registration. Anything cached from a layout that ran
@@ -89,8 +89,11 @@ export function registerCalleeContractDeclarations(programAnalysis: ProgramAnaly
             programAnalysis.collectConstant(declaration as VariableDecl);
         } else if (declaration.kind === AstKind.ENUM) {
             programAnalysis.collectEnum(declaration as any);
+        } else if (declaration.kind === AstKind.NAMESPACE) {
+            programAnalysis.registerTopLevelDeclarations([declaration]);
         } else if (declaration.kind === AstKind.STRUCT) {
             const structDeclaration = declaration as StructDecl;
+            collectInnerNames(programAnalysis, structDeclaration.members);
             if (!structDeclaration.bases?.some((baseType) => baseType.kind === AstKind.NAME && baseType.name === "ContractBase")) continue;
             for (const member of structDeclaration.members) {
                 if (member.kind === AstKind.STRUCT) {
