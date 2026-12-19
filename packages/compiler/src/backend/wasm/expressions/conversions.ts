@@ -646,15 +646,14 @@ function contextCallInfo(context: FunctionEmissionContext, expression: Expressio
         for (const key of sourceKeys) {
             const definitions = programAnalysis.libFnOverloads.get(key) ?? [];
             const rivals = key === visible.key ? visible.templates : [];
-            if (definitions.length && rivals.length) {
+            // functions that return different types are told apart as the call itself tells them apart.
+            const first = definitions.length ? declared(definitions[0].returnType) : null;
+            if (definitions.length && (rivals.length || !(first && definitions.every((definition) => sameScalar(declared(definition.returnType), first))))) {
                 const chosen = context.lowering.chooseOverload(context, call, definitions.map((declaration) => ({ declaration, params: declaration.params.map((parameter) => ({ type: takenAs(programAnalysis, parameter.type), declared: parameter.type, defaultValue: parameter.defaultValue })) })), rivals, explicit, false);
                 return !chosen ? null : "template" in chosen ? made(chosen.template) : declared(chosen.declaration.returnType);
             }
-            // a free function not yet compiled still declares what it returns, as long as its overloads agree
-            if (definitions.length) {
-                const first = declared(definitions[0].returnType);
-                return first && definitions.every((definition) => sameScalar(declared(definition.returnType), first)) ? first : null;
-            }
+            // a free function not yet compiled still declares what it returns.
+            if (definitions.length) return first;
             if (rivals.length) {
                 const chosen = rivals.length > 1 ? context.lowering.chooseOverload(context, call, [], rivals, explicit, false) : { template: rivals[0] };
                 return chosen ? made(chosen.template) : null;

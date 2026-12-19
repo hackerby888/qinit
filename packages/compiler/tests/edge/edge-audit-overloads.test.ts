@@ -61,6 +61,10 @@ const BOX_OF_SUM = "struct Box { uint64 kept; uint64 pick(uint64 a) const { retu
 const TWO_SUMS = "Sum a; a.kept = 5; Sum b; b.kept = 6;";
 
 const HELPERS: Rows = {
+    "file-scope functions, arithmetic at the width of the result": [[], `uint8 small = 1; uint64 big = 1; ${result("static_cast<uint64>((OverEdgeFree(small) - 6) > 4294967295) * 10 + static_cast<uint64>((OverEdgeFree(big) - 6) > 4294967295)")}`, 1n, ["static uint64 OverEdgeFree(uint64 a) { return 5; }", "static uint32 OverEdgeFree(uint8 a) { return 5; }"]],
+    "file-scope functions that differ in the type of the result": [["static uint64 which(uint8 a) { return 1; }", "static uint64 which(uint64 a) { return 2; }"], `uint8 small = 1; uint64 big = 1; ${result("which(OverEdgeFree(small)) * 10 + which(OverEdgeFree(big))")}`, 12n, ["static uint8 OverEdgeFree(uint8 a) { return 1; }", "static uint64 OverEdgeFree(uint64 a) { return 5; }"]],
+    "file-scope functions that differ in the sign of the result": [[], `uint8 small = 1; uint64 big = 1; ${result("static_cast<uint64>(OverEdgeFree(small) < 0) * 10 + static_cast<uint64>(OverEdgeFree(big) < 0)")}`, 10n, ["static sint8 OverEdgeFree(uint8 a) { return -1; }", "static uint64 OverEdgeFree(uint64 a) { return 5; }"]],
+    "file-scope functions that differ in the sign of the result, the second one's": [[], `uint8 small = 1; uint64 big = 1; ${result("static_cast<uint64>(OverEdgeFree(small) < 0) * 10 + static_cast<uint64>(OverEdgeFree(big) < 0)")}`, 1n, ["static uint8 OverEdgeFree(uint8 a) { return 1; }", "static sint64 OverEdgeFree(uint64 a) { return -1; }"]],
     "by the number of arguments": [["static uint64 pick(uint64 a) { return a; }", "static uint64 pick(uint64 a, uint64 b) { return a + b * 10; }"], result("pick(1) + pick(1, 2) * 100"), 2101n],
     "by the first argument, a scalar or an id": [["static uint64 pick(uint64 a) { return 1; }", "static uint64 pick(const id& a) { return 2; }"], result("pick(5) + pick(SELF) * 10"), 21n],
     "the same, the id in a local": [["static uint64 pick(uint64 a) { return 1; }", "static uint64 pick(const id& a) { return 2; }"], `id who = SELF; ${result("pick(5) + pick(who) * 10")}`, 21n],
