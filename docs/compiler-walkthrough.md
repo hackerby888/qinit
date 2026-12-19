@@ -36,7 +36,41 @@ complete WAT module
 Wasm binary
 ```
 
-Qinit does not use Clang internally. It directly compiles a restricted C++/QPI subset to WAT.
+This compiler does not use Clang to produce code. It compiles a C++/QPI subset straight to WAT.
+
+Clang is asked one question only, and outside this package. After a `typescript` build, the build wrapper
+([`build/src/compile/typescript.ts`](../packages/build/src/compile/typescript.ts)) runs Clang's syntax check on the same
+source. A contract this compiler accepted and Clang refuses fails the build with `[oracle/clang-rejects]`. The check is
+skipped when no Clang toolchain can run.
+
+The rule behind every lowering decision is the same: valid C++ must compile to what Clang gives. What this compiler
+cannot lower is refused with an error. It never falls back to a guess.
+
+## Where the code lives
+
+Paths in this document are under `packages/compiler/src/` unless they say otherwise.
+
+| Folder                                                                        | What it holds                                                                                         |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `driver/`                                                                     | The pipeline (`compile-contract.ts`), options, the QPI snapshot, Wasm inspection                      |
+| `frontend/preprocessor/`, `lexer/`, `parser/`                                 | Text to tokens to AST                                                                                 |
+| `frontend/validation/`                                                        | The C++ rule checks, and the pass that gives every name one spelling                                  |
+| `ast/`                                                                        | The node shapes                                                                                       |
+| `semantics/`                                                                  | `ProgramAnalysis`: the tables of structs, functions, enums and constants; types, layouts, templates   |
+| `backend/wasm/module/`                                                        | One module: declarations registered, layouts, registrations, entries                                  |
+| `backend/wasm/functions/`, `statements/`, `expressions/`, `memory/`, `calls/` | One function body to WAT                                                                              |
+| `backend/wasm/framework/`                                                     | The runtime frame around the user functions: imports, memory, metadata, dispatch                      |
+| `backend/wasm/idl/`                                                           | The contract IDL                                                                                      |
+| `analyzer/`                                                                   | Source policy rules and editor queries; the build gate and the editors call it, the pipeline does not |
+
+`compileContract` runs seven named phases. Each is reported through `options.onPhase` and timed in `CompileResult.timings`:
+
+```text
+loading qpi.h -> preprocessing -> parsing -> validating -> analyzing -> generating wasm -> assembling wasm
+```
+
+To see what a contract became, set `QINIT_DUMP_WAT=/some/file.wat` in the environment of a compile. The generated WAT is
+written to that file.
 
 ## Example input
 
@@ -116,7 +150,7 @@ the resulting contract metadata is:
     kind: "struct",
     size: 16,
     align: 8,
-    format: "uint64, uint64",
+    format: "uint64, uint32",
     fields: [/* typed fields */]
   },
   procedures: [
@@ -163,8 +197,8 @@ export async function compileContractWithTypeScript(options: TypeScriptCompileOp
 ```
 
 It is the TypeScript half of the backend pair; `buildContractWithClang()` in `@qinit/build` is the other.
-`resolveOptions` reads `contractPath` when no `source` is given and derives `qpiHeader` from `corePath`, so one
-options object drives either backend. `compileContract` in
+`resolveOptions` reads `contractPath` when no `source` is given and derives `qpiHeader` from `corePath`, or from the
+`QINIT_CORE` environment variable when neither is given, so one options object drives either backend. `compileContract` in
 [`driver/compile-contract.ts`](../packages/compiler/src/driver/compile-contract.ts) is the strict form beneath
 it, requiring source text and a QPI header outright.
 
@@ -204,17 +238,17 @@ See [`driver/header.ts`](../packages/compiler/src/driver/header.ts) and [`driver
 
 ### 2.1 Why core-lite contains no JSON
 
-Core declares the ABI with C preprocessor rows:
+Core declares the ABI with C preprocessor rows, in `src/extensions/wasm/shared/abi_metadata.h`:
 
 ```cpp
-#define LITE_DYN_ABI_VERSION 1u
+#define WASM_ABI_VERSION 8u
 
-#define LITE_SYSTEM_PROCEDURE_ROWS(X) \
+#define WASM_SYSTEM_PROCEDURE_ROWS(X) \
     X(INITIALIZE, 0, initialize, __initializeEmpty) \
     X(BEGIN_EPOCH, 1, beginEpoch, __beginEpochEmpty) \
     /* ... */
 
-#define LITE_LHOST_ABI_ROWS(GQ, GI, HQ, HI) \
+#define WASM_LHOST_ABI_ROWS(GQ, GI, HQ, HI) \
     GQ("tick", tick, "()i") \
     HQ("transfer", transfer, w_transfer, "(iI)I") \
     /* ... */
@@ -226,7 +260,7 @@ Qinit reads those rows and converts them into a TypeScript object:
 
 ```ts
 {
-  abiVersion: 2,
+  abiVersion: 8,
   lhost: [
     { name: "tick", params: [], results: ["i32"] },
     {
@@ -237,28 +271,29 @@ Qinit reads those rows and converts them into a TypeScript object:
   ],
   systemProcedures: [
     { name: "INITIALIZE", id: 0, method: "initialize" }
-  ]
+  ],
+  records: {
+    AssetEntry: { /* size and field offsets, read from shared/abi_types.h */ }
+  }
 }
 ```
+
+The version is the one at the time of writing. Core raises it whenever a host import changes.
 
 Then `assembleQpiHeader()` inserts a generated comment into its returned string:
 
 ```text
-//__QINIT_WASM_ABI__{"abiVersion":2,...}
+//__QINIT_WASM_ABI__{"abiVersion":8,...}
 ```
 
 That JSON exists only in Qinit's assembled in-memory header snapshot. It is not expected to exist in core's physical header files.
 
-`embeddedWasmAbi()` reads it back:
+`embeddedWasmAbi()` in [`driver/qpi/snapshot-format.ts`](../packages/compiler/src/driver/qpi/snapshot-format.ts) reads it back:
 
 ```ts
 export function embeddedWasmAbi(headers: string): WasmAbiSource {
     const line = headers.split(/\r?\n/).find((value) => value.startsWith(WASM_ABI_MARKER));
-
-    if (!line) {
-        throw new Error("QPI headers are missing embedded core ABI metadata");
-    }
-
+    if (!line) throw new Error("QPI headers are missing embedded core ABI metadata");
     return JSON.parse(line.slice(WASM_ABI_MARKER.length)) as WasmAbiSource;
 }
 ```
@@ -310,10 +345,13 @@ Conceptually, it returns one large string:
 
 ```text
 QPI compiler prelude
+build profile defines (the shipped node's)
+protocol prelude built from network_messages/common_def.h
 
 generated ABI JSON comment
 
-contract index macros
+contract index macros (from contract_core/contract_def.h)
+FREEZE_FROM_TICK (from frozen_addresses.h)
 
 pre_qpi_def.h
 qpi_types.h
@@ -331,16 +369,28 @@ OC interface definitions
 QpiContext buffer-size constant
 
 implementation boundary
-m256 implementation
+platform/m256.h
 
 implementation boundary
-random implementation
+platform/random.h
 
 implementation boundary
-uint128 implementation
+platform/uint128.h
 
 implementation boundary
-container implementations
+qpi_hash_map_impl.h
+
+implementation boundary
+qpi_collection_impl.h
+
+implementation boundary
+qpi_linked_list_impl.h
+
+implementation boundary
+contracts/math_lib.h
+
+implementation boundary
+qpi_trivial_impl.h
 
 implementation boundary
 normalized __lhost_* declarations
@@ -356,19 +406,22 @@ QpiContext wrapper implementations
 ```ts
 interface QpiContext {
     macros: Map<string, MacroDef>;
-    lib: LibTypes;
+    lib: LibrarySymbolIndex;
 }
 ```
 
 It preprocesses and parses the main core headers:
 
 ```ts
-const coreHeaderTu = new Parser(new Lexer(libText).tokenize()).parseTranslationUnit();
+const coreHeaderTu = new Parser(new Lexer(libSource).tokenize()).parseTranslationUnit();
 
-const coreLibrary = collectLibraryTypes(coreHeaderTu.declarations);
+resolveBlockScopes(coreHeaderTu.declarations);
+const coreLibrary = indexLibraryDeclarations(coreHeaderTu.declarations);
 ```
 
-`collectLibraryTypes()` produces lookup tables containing:
+Library bodies are lowered like contract code, so their block scopes are resolved like a contract's (section 8).
+
+`indexLibraryDeclarations()` produces lookup tables containing:
 
 ```text
 global structs
@@ -377,15 +430,15 @@ templates
 template specializations
 enum values
 constexpr values
-QPI method bodies
-namespace functions
+QPI method bodies (every body of a name is kept, so overloads stay a list)
+namespace functions and function templates (the same, a list per name)
 host import declarations
 namespace lookup contexts
 ```
 
 It does not generate WAT. It creates the compiler's reusable representation of core's type library.
 
-Implementation chunks are parsed separately and merged into that library. The result is cached so every contract does not need to reparse all core headers.
+Implementation chunks are parsed separately and merged into that library. `mergeImplMethods` joins a method body from an implementation file with its declaration in the header, so the body gets the declaration's default arguments. The result is cached by the header text, so every contract does not need to reparse all core headers.
 
 Separating declarations from implementation chunks also allows Qinit to attach real method bodies from headers such as container implementations without treating the entire assembled snapshot as one enormous translation unit.
 
@@ -394,24 +447,28 @@ Separating declarations from implementation chunks also allows Qinit to attach r
 The pipeline constructs:
 
 ```ts
-const source = `${SCAFFOLD_MACROS}
-struct ${USER_BOUNDARY} {};
-${sourceWithoutLeadingBom(opts.source)}`;
+const boundary = `struct ${USER_BOUNDARY} {};`;
+const source = [SCAFFOLD_MACROS, cheatMacros(mode, prefixLines), boundary, sourceWithoutLeadingBom(options.source)].join("\n");
 ```
 
-It runs the preprocessor with core's macro table:
+`SCAFFOLD_MACROS` ([`driver/qpi/scaffold.ts`](../packages/compiler/src/driver/qpi/scaffold.ts)) replaces core's entry,
+registration, log and inter-contract macros with forms this parser can read. `cheatMacros` adds the `CC_*` test macros
+([cheatcodes](./cheatcodes.md)). The boundary struct must be the last line before the user's source (section 5).
+
+It runs the preprocessor with core's macro table
+([`driver/contract-frontend.ts`](../packages/compiler/src/driver/contract-frontend.ts)):
 
 ```ts
-const text = new Preprocessor().preprocess({
+const preprocessedSource = new Preprocessor().preprocess({
     source,
     qpiHeader: "",
-    contractName: opts.contractName,
-    contractIndex: opts.slot,
-    seedMacros: qpi.macros,
+    contractName: options.contractName,
+    contractIndex: options.slot,
+    seedMacros,
 });
 ```
 
-`qpiHeader` is empty here because core's declarations have already been parsed into `qpi.lib`. The user source only needs the macro definitions from core, supplied through `seedMacros`.
+`qpiHeader` is empty here because core's declarations have already been parsed into `qpiContext.lib`. The user source only needs the macro definitions from core, supplied through `seedMacros`.
 
 The preprocessor defines contract-specific macros:
 
@@ -497,6 +554,8 @@ INITIALIZE() {
 becomes approximately:
 
 ```cpp
+typedef NoData INITIALIZE_locals;
+
 static void __impl_initialize(
   const QpiContextProcedureCall& qpi,
   void* state,
@@ -515,10 +574,10 @@ The synthetic name `__impl_initialize` is later matched with system procedure ID
 Qinit inserts:
 
 ```cpp
-struct __qinit_user_boundary {};
+struct __QINIT_USER_BOUNDARY__ {};
 ```
 
-The parser processes generated scaffold code before user code. Without a boundary, parser errors would refer to generated line numbers.
+The parser processes generated scaffold code before user code. Without a boundary, parser errors would refer to generated line numbers. The struct is the last generated line, so everything after it is the user's.
 
 The boundary allows Qinit to:
 
@@ -552,7 +611,7 @@ Each token contains a source span:
     start,
     end,
     line,
-    col,
+    column,
   },
 }
 ```
@@ -574,8 +633,8 @@ The example becomes conceptually:
 
 ```text
 TranslationUnit
+|- struct __QINIT_USER_BOUNDARY__
 |- using namespace QPI
-|- struct __qinit_user_boundary
 |- struct IdlEdge2
 `- struct IdlEdge : ContractBase
    |- struct StateData
@@ -583,9 +642,13 @@ TranslationUnit
    |- struct Put_output
    |- struct Get_input
    |- struct Get_output
+   |- typedef Put_locals
    |- function Put
+   |- typedef Get_locals
    |- function Get
+   |- typedef INITIALIZE_locals
    |- function __impl_initialize
+   |- typedef END_EPOCH_locals
    |- function __impl_endEpoch
    `- function __registerUserFunctionsAndProcedures
 ```
@@ -601,7 +664,7 @@ becomes approximately:
 ```ts
 {
   kind: "assign",
-  op: "=",
+  operator: "=",
   left: {
     kind: "member_access",
     object: {
@@ -622,34 +685,48 @@ becomes approximately:
         },
         member: "get"
       },
-      args: []
+      callArguments: []
     },
     member: "balance"
   }
 }
 ```
 
-At this point codegen can operate on structured nodes instead of source text.
+At this point the backend can operate on structured nodes instead of source text.
 
 ## 8. Validation
 
-`validateAndDesugar(unit)` checks the supported contract language.
+`validateAndDesugar(unit)` ([`frontend/validation/`](../packages/compiler/src/frontend/validation)) runs two steps.
 
-It detects problems such as:
+**Step 1: every name gets one spelling.** `resolveBlockScopes`
+([`block-scope-resolver.ts`](../packages/compiler/src/frontend/validation/block-scope-resolver.ts)) walks every function
+body and rewrites names:
 
-- Duplicate definitions.
-- Unsupported shadowing.
+- A local declared in an inner block is renamed apart from an outer local of the same name. One Wasm function has one
+  flat set of locals, so this renaming is what makes C++ block scopes and shadowing work.
+- An enum, an enumerator or a constant is written with the scope that declares it. Inside `struct Kit`, `Tone::MID`
+  becomes `Kit::Tone::MID`. The lookup follows C++: the struct, its bases, the structs around it, the namespace, the
+  file. `DeclaredScope` ([`declared-names.ts`](../packages/compiler/src/frontend/validation/declared-names.ts))
+  collects what each scope declares.
+
+After this step no later stage has to know about scopes. Two enums of one name in two scopes are two different names.
+A diagnostic shows the name as the user wrote it (`withWrittenNames`).
+
+**Step 2: the `Validator` checks the supported contract language.** It detects problems such as:
+
+- Duplicate definitions: a type, a member, an enumerator, a label, a `case` label, or a name declared twice in one scope.
 - Direct and mutual recursion.
 - Invalid calls.
 - Incorrect argument counts.
 - Invalid control flow.
 - Failed `static_assert` declarations.
 - Invalid constant expressions.
-- Unsupported mutation patterns.
+- A write to something that cannot be written: a const object, a call that returns a value.
 
 Recursion is rejected because contract stack and locals usage need to remain statically bounded.
 
-This is not a complete ISO C++ semantic analyzer. It validates the restricted C++/QPI subset that Qinit can faithfully lower.
+This is not a complete ISO C++ semantic analyzer. It validates the C++/QPI subset that Qinit can faithfully lower. It
+checks every function body: templates, later overloads, friends and methods of nested class templates included.
 
 ### 8.1 Source policy rules and the build gate
 
@@ -681,15 +758,21 @@ const calleeContext = collectCalleeContext(options, qpiContext);
 - Fidelity diagnostics.
 - Constant-expression evaluation.
 
-A lot of semantic work happens later inside `Codegen`:
+A lot of semantic work happens later, in the backend. It works on one shared object, `ProgramAnalysis`
+([`semantics/program-analysis.ts`](../packages/compiler/src/semantics/program-analysis.ts)). That object holds every
+table the backend reads: structs, typedefs, templates, enums, constants, the functions of each name, the layouts
+already computed. It is passed to every lowering function.
+
+The work done there:
 
 - Name resolution.
 - Namespace lookup.
 - Struct layout.
 - Typedef resolution.
 - Template binding.
-- Overload selection.
-- Address-versus-value decisions.
+- Overload selection (section 22).
+- Address-versus-value decisions (section 17).
+- What is const, and what a reference or a pointer names (section 23).
 
 So the current architecture is:
 
@@ -700,7 +783,7 @@ syntax AST
 validation
     |
     v
-late semantic resolution during codegen
+late semantic resolution in the backend
     |
     v
 typed Wasm instruction IR
@@ -734,6 +817,11 @@ QX::GetFee_input
 QX::GetFee_output
 ```
 
+`registerCalleeContractDeclarations` also registers the callee's own enums, constants and static functions under the
+contract's name. So `QX::SomeEnum::VALUE` reads the callee's value, and a call `QX::helper(x)` picks among the callee's
+static functions of that name as it would among functions at file scope (section 22). A callee's non-static functions
+are reached only through the `CALL_OTHER_CONTRACT_FUNCTION` and `INVOKE_OTHER_CONTRACT_PROCEDURE` macros.
+
 The callee's compiler-produced `ContractIdl` supplies:
 
 - Contract slot.
@@ -756,6 +844,7 @@ generateWasmModule({
     contractSlot: slot,
     arenaSize: arenaSizeBytes,
     libraryIndex: qpi.lib,
+    procedureDeclLines,
     callees,
     calleeStructs,
     calleeTranslationUnits,
@@ -764,17 +853,21 @@ generateWasmModule({
 });
 ```
 
-This creates:
+`generateWasmModule` ([`backend/wasm/module/module-generator.ts`](../packages/compiler/src/backend/wasm/module/module-generator.ts))
+first calls `prepareContractModule` ([`module-analysis.ts`](../packages/compiler/src/backend/wasm/module/module-analysis.ts)).
+That creates the shared object:
 
 ```ts
-const codeGeneration = new Codegen(semanticAnalyzer);
+const programAnalysis = createModuleProgramAnalysis(semanticAnalysis, callees, calleeStructs);
 ```
 
-Then it registers core library information, user declarations, callee declarations, and ABI metadata.
+Then it does sections 11 to 15 in order: it registers core library information, user declarations and callee
+declarations, finds the contract struct, lays out the state, and reads and checks the registrations. Only after that
+does `generateWasmModule` emit function bodies.
 
 ## 11. Registering core's library metadata
 
-`registerLibraryMetadata(cg, lib)` copies into codegen:
+`registerLibraryMetadata(programAnalysis, libraryIndex)` copies into `ProgramAnalysis`:
 
 ```text
 QPI structs
@@ -809,15 +902,21 @@ The derived signature is compared with the canonical ABI metadata extracted from
 
 ## 12. What `registerTopLevelDeclarations()` does
 
-This line:
+`registerModuleDeclarations` runs:
 
 ```ts
-cg.registerTopLevelDeclarations(tu.declarations);
+programAnalysis.registerTopLevelDeclarations(declarations);
+
+for (const callee of calleeTranslationUnits ?? []) {
+    programAnalysis.registerCalleeContractDeclarations(callee.contractName, callee.declarations);
+}
+
+programAnalysis.qualifyDeclarationsInScope(declarations);
 ```
 
-does not emit WAT.
+None of this emits WAT.
 
-It builds codegen lookup tables for:
+`registerTopLevelDeclarations` builds the lookup tables for:
 
 - Namespaces.
 - `using namespace` directives.
@@ -860,13 +959,13 @@ static void Helper(uint64 amount) {
 }
 ```
 
-Codegen must know about `Helper` before it starts emitting `Put`.
+The backend must know about `Helper` before it starts emitting `Put`.
 
-`registerTopLevelDeclarations()` is therefore codegen's symbol-indexing pass.
+`registerTopLevelDeclarations()` is therefore the backend's symbol-indexing pass. Functions of one name are not collapsed here: every one is kept, and a call chooses among them later (section 22).
 
 ## 13. Finding the contract struct
 
-Qinit searches for a struct inheriting from `ContractBase`.
+`findContractStruct` searches for a struct inheriting from `ContractBase`. A struct named `CONTRACT_STATE_TYPE` also counts, and as a last resort a struct that has a nested `StateData`.
 
 For the example:
 
@@ -943,12 +1042,16 @@ qpi.__registerUserFunction((void*)Get, 9, ...);
         kind: 1,
         inputType: 7,
         constant: true,
+        line, // the source line of the registration
+        notification: false,
     },
     {
         fnName: "Get",
         kind: 0,
         inputType: 9,
         constant: true,
+        line,
+        notification: false,
     },
 ];
 ```
@@ -971,6 +1074,8 @@ The compiler verifies:
 - Function/procedure context matches its registration.
 - Input and output types exist.
 - Input, output, and locals sizes fit ABI limits.
+
+`line` is where the registration is written, for error messages. `notification` marks an oracle-reply callback, which the node dispatches and a user cannot invoke.
 
 Registration order assigns labels:
 
@@ -1008,7 +1113,61 @@ __qinit_locals -> locals bytes
 
 This common ABI lets core dispatch every entry uniformly. Type-specific information is represented by memory layouts and metadata instead of different Wasm signatures.
 
-## 17. Lowering `Put`
+## 17. How a function body is lowered
+
+Sections 18 to 21 follow the example. This section gives the model they share.
+
+`emitFunction` ([`functions/function-emitter.ts`](../packages/compiler/src/backend/wasm/functions/function-emitter.ts))
+turns one contract function into one Wasm function. It creates a `FunctionEmissionContext`
+([`types.ts`](../packages/compiler/src/backend/wasm/types.ts)): the Wasm locals declared so far, the lines emitted so
+far, the layouts of `input`, `output`, `locals` and the state, and what `this` is inside a method.
+
+The body is walked from the top:
+
+| What is lowered                    | Function                   | File                              |
+| ---------------------------------- | -------------------------- | --------------------------------- |
+| a statement                        | `emitStatement`            | `statements/statement-emitter.ts` |
+| an expression read as a number     | `lowerValueExpression`     | `expressions/value-expression.ts` |
+| an expression that names an object | `resolveExpressionAddress` | `memory/address-resolution.ts`    |
+| a call                             | `emitCallValueIr`          | `calls/value-call.ts`             |
+| the type of an expression          | `scalarInfoOf`             | `expressions/conversions.ts`      |
+
+### 17.1 Two kinds of values
+
+- **A number** (an integer, a `bool`, an enum) is a Wasm value. It is computed as `i64` and lives in a
+  Wasm local or on the Wasm stack. A store narrows it to the width of the field.
+- **An object** (a struct, an `id`, a `uint128`, an array, a container) lives in linear memory and is handled by its
+  address, an `i32`. `resolveExpressionAddress` answers with the address, the type, the size and the layout, and with
+  `readOnly` when the object is const.
+
+So most lowering code asks first: does this expression have an address? If yes, it reads or writes memory there. If no,
+the expression is lowered as a number.
+
+Where a variable lives:
+
+| Variable                             | Storage                                                  |
+| ------------------------------------ | -------------------------------------------------------- |
+| `state`, `input`, `output`, `locals` | memory, at one of the five entry pointers (section 16)   |
+| a number declared in a body          | a Wasm local                                             |
+| an object declared in a body         | a block taken from the scratch arena (`$qpiAllocLocals`) |
+| a reference or a pointer variable    | a Wasm `i32` local that holds an address                 |
+
+### 17.2 Asking must not emit
+
+The backend often needs the type of an expression before it lowers it: to pick an overload, to choose a width. Such a
+question must leave nothing behind. `askOnly` and `inspectExpressionAddress` run the question and then drop every line
+and every Wasm local it produced. Without this, `list[next()] + 0` would call `next()` once for each question asked
+about it.
+
+### 17.3 Functions are compiled when first called
+
+Registered entries, system procedures and the contract's own functions are emitted in a fixed order by
+`generateWasmModule`. A library function, a method of a class and a function template are compiled the first time a
+call needs them (`compileLibraryFunctionInstance`, `compileContainerMethod`). There is one Wasm function per body and
+per set of template arguments, so `HashMap<id, uint64, 1024>::get` and `HashMap<id, Order, 64>::get` are two functions.
+Their WAT is collected in `programAnalysis.emittedMethodOrder` and appended to the module.
+
+## 18. Lowering `Put`
 
 Source:
 
@@ -1016,7 +1175,7 @@ Source:
 state.mut().balance = input.amount;
 ```
 
-### 17.1 Resolve the destination
+### 18.1 Resolve the destination
 
 `state.mut()` resolves to:
 
@@ -1026,7 +1185,7 @@ state.mut().balance = input.amount;
 
 `balance` is at offset `0`, so its address remains the state base. Its size is eight bytes.
 
-### 17.2 Resolve the source
+### 18.2 Resolve the source
 
 `input.amount` is at input offset `8`:
 
@@ -1037,7 +1196,7 @@ state.mut().balance = input.amount;
     (i32.const 8)))
 ```
 
-### 17.3 Emit the assignment
+### 18.3 Emit the assignment
 
 Because `balance` is eight bytes, assignment uses `i64.store`:
 
@@ -1098,7 +1257,7 @@ Qinit uses an internal `i64` scalar value model. Storage narrows according to fi
 1 byte  -> i32.store8
 ```
 
-## 18. Lowering `Get`
+## 19. Lowering `Get`
 
 Source:
 
@@ -1125,7 +1284,7 @@ Both fields are eight bytes at offset zero:
 
 C++ objects and references have disappeared. They have become memory addresses, offsets, loads, and stores.
 
-## 19. Lowering system procedures
+## 20. Lowering system procedures
 
 Core metadata maps:
 
@@ -1141,7 +1300,7 @@ __impl_initialize
 __impl_endEpoch
 ```
 
-Codegen maps those names to IDs and emits labels such as:
+The backend maps those names to IDs and emits labels such as:
 
 ```text
 $sys_0 -> INITIALIZE, ID 0
@@ -1167,7 +1326,7 @@ sysprocMask = (1 << 0) | (1 << 2)
     (i64.const 1)))
 ```
 
-`END_EPOCH` approximately becomes:
+`END_EPOCH` becomes:
 
 ```wat
 (i32.store
@@ -1175,16 +1334,20 @@ sysprocMask = (1 << 0) | (1 << 2)
     (local.get $__qinit_state)
     (i32.const 8))
   (i32.wrap_i64
-    (i64.add
-      (i64.extend_i32_u
-        (i32.load
-          (i32.add
-            (local.get $__qinit_state)
-            (i32.const 8))))
-      (i64.const 1))))
+    (i64.and
+      (i64.add
+        (i64.extend_i32_u
+          (i32.load
+            (i32.add
+              (local.get $__qinit_state)
+              (i32.const 8))))
+        (i64.const 1))
+      (i64.const 0xffffffff))))
 ```
 
-## 20. QPI calls become LHOST calls
+`flags` is a `uint32`, so the sum is cut to 32 bits, as C++ does for `+=` on that type.
+
+## 21. QPI calls become LHOST calls
 
 If the source contains:
 
@@ -1192,10 +1355,10 @@ If the source contains:
 output.amount = qpi.tick();
 ```
 
-core's QPI wrapper is equivalent to:
+core's QPI wrapper (`sdk/qpi_forwarders.h`, with the import renamed in the snapshot) is:
 
 ```cpp
-uint32 QpiContextFunctionCall::tick() const {
+unsigned int QPI::QpiContextFunctionCall::tick() const {
   return __lhost_tick();
 }
 ```
@@ -1207,16 +1370,29 @@ The Wasm import is:
   (func $lh_tick (result i32)))
 ```
 
-The call is lowered approximately to:
+The wrapper is a method like any other. Its body is compiled once, the first time a call needs it (section 17.3):
+
+```wat
+(func $T0_QpiContextFunctionCall_tick (param $this i32) (result i64)
+  (return
+    (i64.and
+      (i64.extend_i32_u (call $lh_tick))
+      (i64.const 0xffffffff)))
+  (i64.const 0))
+```
+
+and the entry calls it with the context as `this`:
 
 ```wat
 (i64.store
   (local.get $__qinit_out)
-  (i64.extend_i32_u
-    (call $lh_tick)))
+  (call $T0_QpiContextFunctionCall_tick
+    (local.get $__qinit_ctx)))
 ```
 
-For aggregate parameters such as `QPI::id`, codegen passes an `i32` address into linear memory.
+`T0` is the number of the compiled method; it depends on what the contract calls first.
+
+For aggregate parameters such as `QPI::id`, the backend passes an `i32` address into linear memory.
 
 This same mechanism handles calls such as:
 
@@ -1229,7 +1405,105 @@ qpi.issueAsset(...);
 
 Scalar values travel directly as `i32` or `i64`. Aggregate inputs and outputs are materialized in linear memory and passed by address.
 
-## 21. Building the runtime framework
+## 22. Which function a call means
+
+Several functions may share one name. C++ picks one by overload resolution, and this compiler follows the same rule
+for every kind of call.
+
+### 22.1 The candidates
+
+Every function of a name is kept. Nothing is collapsed when declarations are registered:
+
+| Kind of function                         | Where its list lives                            |
+| ---------------------------------------- | ----------------------------------------------- |
+| the contract's own helper functions      | `helperOverloads`                               |
+| functions at file scope                  | `libFnOverloads`, templates in `libFnTemplates` |
+| static functions of a called contract    | `libFnOverloads`, under `Other::name`           |
+| static methods of a struct               | the struct's own members                        |
+| methods of a class or a class template   | `methodBodies`                                  |
+| a body written for one template instance | `methodBodiesForInstance`                       |
+
+Name lookup follows C++. A contract's own function hides a file-scope function or template of that name. A class that
+declares a method name hides its bases' methods of that name. An operator looks in the class of each operand, the
+struct around it and its namespace.
+
+### 22.2 The ranking
+
+Candidates are first cut by argument count, with default arguments counted. If one is left, it is taken and no
+argument is typed. This keeps the WAT of a contract with no overloads unchanged.
+
+If more are left, `rankOverloads` ([`calls/overload-ranking.ts`](../packages/compiler/src/backend/wasm/calls/overload-ranking.ts))
+decides. For each argument, `conversionRank` says how well it reaches the parameter:
+
+```text
+exact  >  promotion  >  conversion  >  user-defined  >  no conversion (the candidate is dropped)
+```
+
+The winner binds no argument worse than any other candidate, and at least one better. When two bind every argument
+alike, a function beats a template, and of two templates the more specialized one wins (`moreSpecialized`). Anything
+still tied is the C++ error:
+
+```text
+ambiguous call to <name>
+```
+
+and a call no candidate takes is:
+
+```text
+no overload of '<name>' takes these arguments
+```
+
+What the ranking knows:
+
+- `bool`, `bit` and each enum are types of their own. An `enum class` value reaches no other type. A plain enum
+  promotes to its integer.
+- A value reaches a class parameter only as that class, as a base of its class, through one constructor of the class,
+  or through a conversion function of its own (`operator Asset()`). `classArgumentAddress`
+  ([`memory/memory-operations.ts`](../packages/compiler/src/backend/wasm/memory/memory-operations.ts)) is the one gate
+  for every argument and every store. A number never becomes the first field of a class.
+- What is const takes part. Each argument is a writable object, a const object or a value (`Binding`). A `T&` takes only
+  a writable object. Between `f(T&)` and `f(const T&)` the one that can write wins for a writable object. The object a
+  method is called on counts as one more argument, so `at()` and `at() const` are told apart by the object.
+- A template is one more candidate. `templateBindingsFor` deduces its parameters from the call, and `templateTakes`
+  drops a template the call cannot be.
+- An operator is a function its class or its enum declares. `chosenOperator`
+  ([`expressions/operator-overload.ts`](../packages/compiler/src/backend/wasm/expressions/operator-overload.ts)) ranks
+  members, non-members and operator templates as one set.
+
+### 22.3 The type of a call
+
+The typer (`scalarInfoOf`, section 9) asks the same chooser as the call itself (`chooseOverload`, `chooseMethod`). So
+when two overloads return different types, the type of the call is the type of the one that will be called.
+
+### 22.4 Where to read the rules as tests
+
+Each rule above has rows in [`tests/edge/edge-audit-overloads.test.ts`](../packages/compiler/tests/edge/edge-audit-overloads.test.ts)
+and [`tests/edge/edge-audit-callee-overloads.test.ts`](../packages/compiler/tests/edge/edge-audit-callee-overloads.test.ts).
+A row is a small contract and the value it must give. The same source is also built with Clang, and both must agree.
+
+## 23. Order of evaluation, references and pointers
+
+These rules are easy to get wrong silently, so each is stated here with the function that owns it.
+
+- **The right side of an assignment runs first.** In `list[f()] = g()`, C++ calls `g()` before `f()`. `rightSideFirst`
+  ([`expressions/assignment.ts`](../packages/compiler/src/backend/wasm/expressions/assignment.ts)) evaluates the right
+  side, holds the result, and only then resolves the target. This holds for `=`, for `+=` and its like, and for a
+  declared `operator=`.
+- **A target is evaluated once.** `list[next()] += 10` calls `next()` once (`withHeldLvalue`).
+- **Only the taken arm of `c ? a : b` runs**, also when both arms are objects.
+- **A class is copied as C++ copies it.** A class with a copy constructor is copied through it; any other class is
+  copied byte by byte. A class taken by value is the callee's own copy (`storeInitialValue`, `bindPrivateCopies`).
+- **A reference is the object.** A function that returns a reference returns an address, so `bump(box).kept = 50`
+  writes `box`. A reference to const to a number stays a value.
+- **A pointer has two places.** A pointer variable is a Wasm local that holds an address. A pointer kept in memory (a
+  field, an element) is first loaded from where it is kept (`addressPointedAt`
+  in [`memory/reference-arguments.ts`](../packages/compiler/src/backend/wasm/memory/reference-arguments.ts)).
+  `ResolvedAddress.byValue` says which of the two an address is. A pointer taken by reference (`T*&`) holds where the
+  caller's pointer is kept, so the callee moves the caller's pointer.
+- **Const is read where an address is resolved.** A const local, an element of a const array, the target of a pointer
+  to const and `this` in a const method are read-only from there on. A write through any of them is an error.
+
+## 24. Building the runtime framework
 
 User functions alone are not a usable core-lite contract.
 
@@ -1251,12 +1525,13 @@ Core-lite also needs:
 ```ts
 return [
   "(module",
-  emitImports(...),
-  emitMemory(...),
-  emitGlobals(...),
+  "  ;; qinit-compiler generated module",
+  emitImports(spec.lhostAbi),
+  /* the memory: defined and exported, or imported for a shared-memory build */,
+  emitGlobals(capacity),
   emitExportList(),
   emitMemOps(),
-  emitAllocators(...),
+  emitAllocators(),
   emitForwarders(...),
   emitIntrinsics(...),
   emitMetadata(...),
@@ -1272,18 +1547,22 @@ The module's linear memory is conceptually:
 ```text
 linear memory
 |- 8 unused bytes (address 0 is the null pointer, so nothing a contract can point at sits there)
-|- persistent StateData
-|- QpiContext buffer
-|- input area
-|- output area
-|- locals area
-|- temporary arena
+|- persistent StateData            $stateBase
+|- QpiContext buffer (256 bytes)   $ctxBase
+|- input area (64 KiB)             $ioBase
+|- output area (64 KiB)
+|- locals area (32 KiB)
+|- temporary arena (arenaSizeBytes, 1 GiB by default)
+|- state-write journal (section 28; not counted in io_size(), absent in a shared-memory build)
 `- asset record scratch (one AssetEntry the host fills for the iterator accessor that asked)
 ```
 
+`computeLayout` ([`framework/framework-types.ts`](../packages/compiler/src/backend/wasm/framework/framework-types.ts))
+computes these addresses. For the example: `$stateBase` is 8, `$ctxBase` is 32, `$ioBase` is 288.
+
 The framework is necessary because Wasm itself does not know anything about QPI contracts, persistent state, numeric input types, system procedures, or core-lite dispatch.
 
-## 22. Registration metadata in WAT
+## 25. Registration metadata in WAT
 
 For this example:
 
@@ -1319,9 +1598,9 @@ And:
 
 The runtime can inspect the Wasm artifact without parsing C++.
 
-The TypeScript IDL is generated from the same `GeneratedContractMetadata`, preventing the returned IDL and emitted Wasm from being calculated independently.
+The IDL is built from the same prepared module that the emitter reads (`buildContractIdl(prepared, ...)`): the same registrations and the same layouts. So the returned IDL and the emitted Wasm cannot be calculated apart.
 
-## 23. Runtime dispatch
+## 26. Runtime dispatch
 
 The dispatch signature is:
 
@@ -1333,6 +1612,8 @@ The dispatch signature is:
   (param $outOff i32)
   (param $localsOff i32))
 ```
+
+`$dispatch` is the export. It forwards to `$dispatch_body`, which has the same five parameters and holds the branches.
 
 Its arguments mean:
 
@@ -1352,6 +1633,9 @@ if kind == 2 and it == 0:
 
 if kind == 2 and it == 2:
     call END_EPOCH
+
+if kind == 3:
+    return            (this contract has no MIGRATE)
 
 if kind == 1 and (it & 0xffff) == 7:
     call Put
@@ -1391,7 +1675,7 @@ dispatch(kind=procedure, inputType=7, ...)
 
 The numeric ABI selects the implementation.
 
-## 24. Complete WAT shape
+## 27. Complete WAT shape
 
 The complete generated WAT is approximately:
 
@@ -1409,17 +1693,31 @@ The complete generated WAT is approximately:
   ;; Runtime addresses
   (global $stateBase i32 ...)
   (global $ctxBase i32 ...)
+  (global $ioBase i32 ...)
 
   ;; Runtime exports
-  (export "dispatch" (func $dispatch))
+  (export "contract_index" (func $contract_index))
+  (export "state_addr" (func $state_addr))
   (export "state_size" (func $state_size))
+  (export "io_base" (func $io_base))
+  (export "io_size" (func $io_size))
+  (export "ctx_addr" (func $ctx_addr))
   (export "reg_count" (func $reg_count))
   (export "reg_info" (func $reg_info))
   (export "reg_sysproc_mask" (func $reg_sysproc_mask))
+  (export "sysproc_locals_size" (func $sysproc_locals_size))
+  (export "sysproc_in_size" (func $sysproc_in_size))
+  (export "sysproc_out_size" (func $sysproc_out_size))
+  (export "has_migrate" (func $has_migrate))
+  (export "migrate_old_state_size" (func $migrate_old_state_size))
+  (export "migrate_locals_size" (func $migrate_locals_size))
+  (export "dispatch" (func $dispatch))
+  (export "_initialize" (func $_initialize))
 
   ;; Memory/runtime helpers
   (func $setMem ...)
   (func $copyMem ...)
+  (func $memeq ...)
   (func $qpiAllocLocals ... (call $lh_acquireScratch ...))
 
   ;; QPI forwarders
@@ -1444,32 +1742,35 @@ The complete generated WAT is approximately:
   (func $sys_0 ...)  ;; INITIALIZE
   (func $sys_1 ...)  ;; END_EPOCH
 
+  ;; Functions compiled on first call (helpers, methods, library functions) follow here
+
   ;; Numeric ABI dispatcher
   (func $dispatch ...)
+  (func $dispatch_body ...)
 )
 ```
 
 `generateWasmModule()` returns this complete WAT string.
 
-## 25. WAT to Wasm
+## 28. WAT to Wasm
 
 Finally, the pipeline uses WABT:
 
 ```ts
 const wabt = await import("wabt");
-const module = await wabt.default();
-const parsed = module.parseWat("contract.wat", wat);
+const wabtModule = await wabt.default();
+const parsedModule = wabtModule.parseWat("contract.wat", wat);
 
-parsed.validate();
+parsedModule.validate();
 
-const wasm = new Uint8Array(parsed.toBinary({}).buffer);
+const encoded = new Uint8Array(parsedModule.toBinary({}).buffer);
 ```
 
 The binary is then rewritten to carry a state-write journal (`packages/core/src/wasm/instrument.ts`),
 so a host can report what a call changed without holding a copy of the state. Every store that could
 land in the contract state first saves the original bytes of the 256-byte block it overwrites. The
-journal sits in the scratch arena, claimed by rewriting the constant `io_size()` returns downward, so
-no host has to be told it exists — and a host that does not know the format simply runs the contract.
+journal sits right past what `io_size()` reports, in a region the memory layout reserves (section 24). So
+the contract keeps all of its arena, and a host that does not know the format simply runs the contract.
 The clang path (`packages/build/src/compile/clang.ts`) does the same once it links.
 `QINIT_NO_STATE_JOURNAL=1` builds without one;
 gtest shared-memory builds skip it, since several modules share one arena there.
@@ -1517,15 +1818,17 @@ The final result is:
 | -------------------------------- | -------------------------------------------------------------------------------- |
 | `assembleQpiHeader()`            | Turns the live core checkout into one compiler-consumable snapshot.              |
 | Embedded ABI JSON                | Carries core's canonical numeric/Wasm ABI without another handwritten table.     |
-| QPI library parsing              | Gives codegen real QPI types, templates, constants, and method bodies.           |
+| QPI library parsing              | Gives the backend real QPI types, templates, constants, and method bodies.       |
 | Preprocessor                     | Converts QPI macros and contract-specific names into parseable declarations.     |
 | Lexer                            | Converts text into structured tokens with source positions.                      |
 | Parser                           | Converts tokens into declarations, statements, and expressions.                  |
+| `resolveBlockScopes()`           | Gives every local, enum and constant one spelling before any check.              |
 | Validator                        | Rejects invalid or unsupported constructs before emission.                       |
 | `registerTopLevelDeclarations()` | Builds symbol/type/namespace lookup tables and enables forward references.       |
 | Layout computation               | Makes Wasm memory byte-compatible with native core structs.                      |
 | Registration extraction          | Connects C++ method names to the numeric runtime protocol.                       |
-| Codegen                          | Converts AST expressions into typed Wasm loads, stores, calls, and control flow. |
+| Overload ranking                 | Picks the function a call means, by the rules C++ uses.                          |
+| Function lowering                | Converts AST expressions into typed Wasm loads, stores, calls, and control flow. |
 | Framework emitter                | Adds memory, imports, metadata, helpers, and dispatch required by core-lite.     |
 | WABT                             | Encodes textual WAT into binary Wasm.                                            |
 | Wasm inspection                  | Confirms that the final artifact obeys the lite runtime ABI.                     |
@@ -1537,10 +1840,10 @@ The final result is:
 2. It converts core's ABI macro rows into internal JSON metadata.
 3. It preprocesses QPI macros into ordinary restricted C++.
 4. It lexes and parses that C++ into an AST.
-5. It validates the supported contract subset.
+5. It gives every name one spelling and validates the supported contract subset.
 6. It indexes declarations and computes native-compatible layouts.
 7. It extracts numeric function/procedure registrations.
-8. It lowers C++ references and fields into Wasm memory operations.
+8. It picks each call's function by C++ overload rules and lowers C++ references and fields into Wasm memory operations.
 9. It wraps user functions with imports, metadata, memory, and dispatch.
 10. It returns WAT internally, then assembles it into Wasm.
 ```
