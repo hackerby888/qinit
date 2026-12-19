@@ -137,7 +137,8 @@ export class DeclaredScope {
         }
         const general = struct.specializationArgs && this.find(struct.name)?.scope;
         if (general) general.specialized = true;
-        else if (struct.name) this.names.set(struct.name, { scope });
+        // a struct of a called contract is named with that contract, as the contract that calls it has to name it.
+        else if (struct.name) this.names.set(struct.name, contractPrefix ? { scope, key: prefix.slice(0, -2) } : { scope });
         if (struct.kind === AstKind.CLASS_TEMPLATE) scope.declareParameters(struct.params);
         scope.declare(struct.members, contractPrefix);
     }

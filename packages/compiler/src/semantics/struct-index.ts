@@ -115,6 +115,10 @@ export function registerCalleeContractDeclarations(programAnalysis: ProgramAnaly
                     const fn = member as FunctionDecl;
                     if (!fn.body || !fn.isStatic) continue;
                     const key = `${name}::${fn.name}`;
+                    // every one of the name is kept: a call picks among them as it does among functions at file scope.
+                    const overloads = programAnalysis.libFnOverloads.get(key);
+                    if (overloads) overloads.push(fn);
+                    else programAnalysis.libFnOverloads.set(key, [fn]);
                     if (!programAnalysis.libFns.has(key)) programAnalysis.libFns.set(key, fn);
                 } else if (member.kind === AstKind.FUNCTION_TEMPLATE) {
                     // Register callee templates for qualified calls despite their dropped static flag.
