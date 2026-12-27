@@ -42,7 +42,7 @@ const shadow = (slot: number) => `(call $shadow (i32.const ${slot}))`;
 const get = (slot: number) => `(call $get (i32.const ${slot}))`;
 const observe = (register: "a" | "b", at: number) => `(global.set $${register} (i64.load (i32.const ${at})))`;
 const fund = (id: number) => `(call $fund (i32.const ${id}) (i64.const 1000000))`;
-const notify = `(drop (call $firePit (i32.const ${USER}) (i32.const ${VAULT_ID}) (i64.const 100) (i32.const 0)))`;
+const notify = `(drop (call $firePit (i32.const ${USER}) (i32.const ${VAULT_ID}) (i64.const 100) (i32.const 0) (i32.const ${IN}) (i64.const 0)))`;
 const sameAsA = "(global.set $b (global.get $a))";
 
 // Vault state: totalReceived@0, incomingCount@8 (POST_INCOMING_TRANSFER adds 1). Get is function 1, Deposit procedure 1.
@@ -370,7 +370,7 @@ async function runner(rows: readonly Row[]): Promise<Uint8Array> {
     const wat = `(module
   (import "thost" "q_reset" (func $reset))
   (import "thost" "q_fund" (func $fund (param i32 i64)))
-  (import "thost" "q_fire_pit" (func $firePit (param i32 i32 i64 i32) (result i32)))
+  (import "thost" "q_fire_pit" (func $firePit (param i32 i32 i64 i32 i32 i64) (result i32)))
   (import "thost" "q_invoke" (func $invoke (param i32 i32 i32 i32 i64 i32 i32 i32) (result i32)))
   (import "thost" "q_call_procedure" (func $callProcedure (param i32 i32 i32 i32 i64 i32 i32 i32) (result i32)))
   (import "thost" "q_balance" (func $balance (param i32) (result i64)))

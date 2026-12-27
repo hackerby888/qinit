@@ -65,6 +65,12 @@ const TRANSFER_TYPE_QPI_TRANSFER = 2;
 const TRANSFER_TYPE_QPI_DISTRIBUTE_DIVIDENDS = 3;
 const TRANSFER_TYPE_PROCEDURE_INVOCATION_BY_OTHER_CONTRACT = 6;
 
+// the asset a payment is a dividend of, as POST_INCOMING_TRANSFER is told it.
+interface DividendAsset {
+    issuer: Id;
+    name: bigint;
+}
+
 const EP_USER_FUNCTION = CONTRACT_ENTRY_POINTS.userFunction;
 const NUMBER_OF_CONTRACT_EXECUTION_BUFFERS = 10; // recursion-depth guard
 const EMPTY = new Uint8Array(0);
@@ -717,7 +723,7 @@ export class QubicSimulator {
         return contractId.lane1 === 0n && contractId.lane2 === 0n && contractId.lane3 === 0n && contractId.lane0 < BigInt(MAX_NUMBER_OF_CONTRACTS);
     }
 
-    private transfer(slot: number, destination: Id, amount: bigint, type: number, originator?: Id): bigint {
+    private transfer(slot: number, destination: Id, amount: bigint, type: number, originator?: Id, dividendAsset?: DividendAsset): bigint {
         const destinationSlot = this.contractSlotOf(destination);
         if (this.pitDepth > 0 && destinationSlot >= 0) {
             return INVALID_AMOUNT;
@@ -742,7 +748,7 @@ export class QubicSimulator {
 
         this.decreaseEnergy(sourceIndex, amount);
         this.increaseEnergy(destination, amount);
-        this.notifyContractOfIncomingTransfer(destination, source, amount, type, originator);
+        this.notifyContractOfIncomingTransfer(destination, source, amount, type, originator, dividendAsset);
         this.logQuTransfer(source, destination, amount);
 
         return remaining;
@@ -995,6 +1001,8 @@ export class QubicSimulator {
         this.decreaseEnergy(sourceIndex, total);
 
         const name = this.contractAssetNames.get(slot);
+        // core labels each payment with the paying contract's own shares.
+        const shares = name === undefined ? undefined : { issuer: ZERO32, name };
         for (const possession of name === undefined ? [] : this.assets.possessionsOf(ZERO32, name)) {
             if (possession.shares === 0n) {
                 continue;
@@ -1002,7 +1010,7 @@ export class QubicSimulator {
 
             const dividend = amountPerShare * possession.shares;
             this.increaseEnergy(possession.possessor, dividend);
-            this.notifyContractOfIncomingTransfer(possession.possessor, contractId, dividend, TRANSFER_TYPE_QPI_DISTRIBUTE_DIVIDENDS, originator);
+            this.notifyContractOfIncomingTransfer(possession.possessor, contractId, dividend, TRANSFER_TYPE_QPI_DISTRIBUTE_DIVIDENDS, originator, shares);
             this.logQuTransfer(contractId, possession.possessor, dividend);
         }
         this.logCustomMessage(CUSTOM_MESSAGE_OP.END_DISTRIBUTE_DIVIDENDS);
@@ -1036,7 +1044,7 @@ export class QubicSimulator {
     }
 
     // a contract's transfer passes its frame's originator, and core then shows the callback that originator with the source contract as invocator.
-    notifyContractOfIncomingTransfer(destination: Id, source: Id, amount: bigint, type: number, originator?: Id): void {
+    notifyContractOfIncomingTransfer(destination: Id, source: Id, amount: bigint, type: number, originator?: Id, dividendAsset?: DividendAsset): void {
         if (amount <= 0n) {
             return;
         }
@@ -1059,6 +1067,10 @@ export class QubicSimulator {
         notice.source = source;
         notice.amount = amount;
         notice.type = type;
+        if (dividendAsset) {
+            notice.dividendAsset.issuer = dividendAsset.issuer;
+            notice.dividendAsset.assetName = dividendAsset.name;
+        }
         const input = notice.bytes;
 
         this.pitDepth++;

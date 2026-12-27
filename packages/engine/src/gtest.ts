@@ -366,11 +366,11 @@ export async function runContractTesting(
             return typeof b === "bigint" ? b : 0n;
         },
         // fire only the POST_INCOMING_TRANSFER callback: core's QpiContextSystemProcedureCall leaves moving the qu to its caller.
-        q_fire_pit: (srcPtr: number, dstPtr: number, amount: bigint, type: number): number => {
+        q_fire_pit: (srcPtr: number, dstPtr: number, amount: bigint, type: number, dividendIssuerPtr: number, dividendName: bigint): number => {
             pushShadowsToEngine();
             let code = 0;
             try {
-                sim.notifyContractOfIncomingTransfer(id32(dstPtr), id32(srcPtr), BigInt(amount), type >>> 0);
+                sim.notifyContractOfIncomingTransfer(id32(dstPtr), id32(srcPtr), BigInt(amount), type >>> 0, undefined, { issuer: id32(dividendIssuerPtr), name: dividendName });
             } catch (e: any) {
                 code = failed("post incoming transfer", e) ?? 0;
             }

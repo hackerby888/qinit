@@ -30,8 +30,8 @@ struct CONTRACT_STATE_TYPE : public ContractBase {
 const SINK = `using namespace QPI;
 struct CONTRACT_STATE2_TYPE {};
 struct CONTRACT_STATE_TYPE : public ContractBase {
-  struct StateData { uint64 incoming; sint64 lastAmount; uint64 inits; uint64 pokes; sint64 lastReward; };
-  struct Get_input {}; struct Get_output { uint64 incoming; sint64 lastAmount; uint64 inits; uint64 pokes; sint64 lastReward; };
+  struct StateData { uint64 incoming; sint64 lastAmount; uint64 inits; uint64 pokes; sint64 lastReward; Asset lastDividendAsset; };
+  struct Get_input {}; struct Get_output { uint64 incoming; sint64 lastAmount; uint64 inits; uint64 pokes; sint64 lastReward; Asset lastDividendAsset; };
   struct Poke_input { uint64 add; }; struct Poke_output { uint64 pokes; sint64 reward; };
   PUBLIC_FUNCTION(Get) {
     output.incoming = state.get().incoming;
@@ -39,6 +39,7 @@ struct CONTRACT_STATE_TYPE : public ContractBase {
     output.inits = state.get().inits;
     output.pokes = state.get().pokes;
     output.lastReward = state.get().lastReward;
+    output.lastDividendAsset = state.get().lastDividendAsset;
   }
   PUBLIC_PROCEDURE(Poke) {
     state.mut().pokes += input.add;
@@ -50,6 +51,7 @@ struct CONTRACT_STATE_TYPE : public ContractBase {
   POST_INCOMING_TRANSFER() {
     state.mut().incoming += 1;
     state.mut().lastAmount = input.amount;
+    state.mut().lastDividendAsset = input.dividendAsset;
   }
   REGISTER_USER_FUNCTIONS_AND_PROCEDURES() {
     REGISTER_USER_FUNCTION(Get, 1);
@@ -91,6 +93,19 @@ TEST(Sink, IncomingTransferRunsOnlyTheCallback) {
   EXPECT_EQ(t.get().lastAmount, 300ll);
   EXPECT_EQ(getBalance(contract), 300ll);
   EXPECT_EQ(getBalance(user), 700ll);
+}
+TEST(Sink, IncomingTransferCarriesItsDividendAsset) {
+  ContractTestingSink t;
+  const id user = id::randomValue();
+  const id contract(Sink_CONTRACT_INDEX, 0, 0, 0);
+  QpiContextSystemProcedureCall qpi(Sink_CONTRACT_INDEX, POST_INCOMING_TRANSFER);
+  QPI::PostIncomingTransfer_input input{ contract, 300, QPI::TransferType::qpiTransfer, QPI::Asset{ user, 0x41564944ull } };
+  qpi.call(input);
+  EXPECT_TRUE(t.get().lastDividendAsset.issuer == user);
+  EXPECT_EQ(t.get().lastDividendAsset.assetName, 0x41564944ull);
+  notifyContractOfIncomingTransfer(user, contract, 5, QPI::TransferType::standardTransaction);
+  EXPECT_TRUE(t.get().lastDividendAsset.issuer == id::zero());
+  EXPECT_EQ(t.get().lastDividendAsset.assetName, 0ull);
 }
 TEST(Sink, CallRunsAnInputlessSystemProcedure) {
   ContractTestingSink t;
@@ -457,6 +472,7 @@ describe.skipIf(!HAS_CORE)("differential gtest — my contract vs native test lo
             const results = await runSlot28Gtest(SINK_GTEST);
             expect(results).toEqual([
                 { name: "Sink.IncomingTransferRunsOnlyTheCallback", passed: true, message: "" },
+                { name: "Sink.IncomingTransferCarriesItsDividendAsset", passed: true, message: "" },
                 { name: "Sink.CallRunsAnInputlessSystemProcedure", passed: true, message: "" },
             ]);
         },

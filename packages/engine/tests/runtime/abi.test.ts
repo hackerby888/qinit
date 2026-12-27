@@ -79,9 +79,9 @@ test("PreManagementRightsTransfer input/output match the share-rights callback A
     expect(new DataView(req.bytes.buffer).getUint16(120, true)).toBe(4);
 });
 
-test("PostIncomingTransferInput is the 48-byte transfer notification", () => {
-    expect(PostIncomingTransferInput.SIZE).toBe(48);
-    expect(PostIncomingTransferInput.OFFSETS).toEqual({ source: 0, amount: 32, type: 40 });
+test("PostIncomingTransferInput is the 88-byte transfer notification", () => {
+    expect(PostIncomingTransferInput.SIZE).toBe(88);
+    expect(PostIncomingTransferInput.OFFSETS).toEqual({ source: 0, amount: 32, type: 40, dividendAsset: 48 });
 });
 
 test("ContractId is id(slot,0,0,0): slot in lane0, upper lanes zero", () => {

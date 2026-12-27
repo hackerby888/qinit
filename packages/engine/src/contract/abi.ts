@@ -49,11 +49,12 @@ export const PreManagementRightsTransferOutput = defineStruct("PreManagementRigh
 });
 export type PreManagementRightsTransferOutput = InstanceType<typeof PreManagementRightsTransferOutput>;
 
-// PostIncomingTransfer_input (qpi.h): the 48-byte notification fired into a contract's POST_INCOMING_TRANSFER callback after it receives qu.
+// PostIncomingTransfer_input (qpi.h): the 88-byte notification fired into a contract's POST_INCOMING_TRANSFER callback after it receives qu.
 export const PostIncomingTransferInput = defineStruct("PostIncomingTransferInput", {
     source: blob(32), // @0
     amount: i64, // @32
     type: u8, // @40 transfer type (standard / procedure / qpi / by-other-contract)
+    dividendAsset: sub(Asset), // @48 the asset the qu are a dividend of, zero for any other payment
 });
 export type PostIncomingTransferInput = InstanceType<typeof PostIncomingTransferInput>;
 

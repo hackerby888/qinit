@@ -31,7 +31,7 @@ QBCT_IMPORT(q_query)     unsigned int  bq_query(unsigned int idx, unsigned int i
 QBCT_IMPORT(q_sysproc)   unsigned int  bq_sysproc(unsigned int idx, unsigned int sp);
 QBCT_IMPORT(q_fund)      void          bq_fund(const void* id32, long long amount);
 QBCT_IMPORT(q_balance)   long long     bq_balance(const void* id32);
-QBCT_IMPORT(q_fire_pit)  unsigned int  bq_fire_pit(const void* src32, const void* dst32, long long amount, unsigned int type);
+QBCT_IMPORT(q_fire_pit)  unsigned int  bq_fire_pit(const void* src32, const void* dst32, long long amount, unsigned int type, const void* dividendIssuer32, unsigned long long dividendName);
 QBCT_IMPORT(q_issue_asset) long long   bq_issue_asset(const void* issuer32, unsigned long long name, int decimals, long long shares, unsigned long long unit, unsigned int slot);
 QBCT_IMPORT(q_shares)    long long     bq_shares(const void* issuer32, unsigned long long assetName);
 QBCT_IMPORT(q_universe_count) unsigned int bq_universe_count();
@@ -424,7 +424,7 @@ struct QpiContextSystemProcedureCall : public QPI::QpiContextProcedureCall {
     void call(QPI::PostIncomingTransfer_input& input) {
         QbctUniverseScope qbctUniverseScope;
         const QPI::id contract(_currentContractIndex, 0, 0, 0);
-        record(bq_fire_pit(&input.sourceId, &contract, input.amount, input.type));
+        record(bq_fire_pit(&input.sourceId, &contract, input.amount, input.type, &input.dividendAsset.issuer, input.dividendAsset.assetName));
     }
 
 private:
