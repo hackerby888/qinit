@@ -5,7 +5,7 @@ import { Box, Text, useApp } from "ink";
 import { analyzeCheatcodes, stripCheatcodes } from "@qinit/compiler/analyzer";
 import { loadConfig, projectContractPath } from "../../config";
 import { Header, Panel, Status, theme } from "../../ui";
-import { output, type CommandArguments } from "../../args";
+import { emitJson, output, type CommandArguments } from "../../args";
 
 interface StripResult {
     file: string;
@@ -49,9 +49,8 @@ export function Strip({ commandArgs }: { commandArgs: CommandArguments }) {
             return;
         }
 
-        if (output.json) {
-            process.stdout.write(JSON.stringify(err ? { ok: false, error: err } : { ok: true, file: result!.file, out: result!.out }) + "\n");
-        } else if (result && !result.out) {
+        const wroteJson = emitJson(!err, err || null, err ? {} : { file: result!.file, out: result!.out });
+        if (!wroteJson && result && !result.out) {
             process.stdout.write(result.source);
         }
 

@@ -2,12 +2,12 @@ import { useEffect } from "react";
 import { useApp } from "ink";
 import { VERSION } from "../../version";
 import { Banner } from "../../ui";
-import { output } from "../../args";
+import { emitJson, output } from "../../args";
 
 export function Version() {
     const { exit } = useApp();
     useEffect(() => {
-        if (output.json) process.stdout.write(JSON.stringify({ version: VERSION }) + "\n");
+        emitJson(true, null, { version: VERSION });
         exit();
     }, [exit]);
     if (output.json) return null;

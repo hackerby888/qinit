@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Box, useApp } from "ink";
 import { readCurrent, wasiSdkPaths } from "@qinit/core";
 import { compilerInfo } from "@qinit/compiler/browser";
-import { output, type CommandArguments } from "../../args";
+import { emitJson, output, type CommandArguments } from "../../args";
 import { DEFAULT_COMPILER_BACKEND, DEFAULT_RUNTIME, loadConfig, resolveCoreDir, savedCompilerBackend, savedRuntime, resolveRpc } from "../../config";
 import { nodeStatus, versionDrift } from "../../ops/node";
 import { Header, KV, Panel, Spinner, theme } from "../../ui";
@@ -79,9 +79,7 @@ export function Info({ commandArgs }: { commandArgs: CommandArguments }) {
         if (!setup) {
             return;
         }
-        if (output.json) {
-            process.stdout.write(JSON.stringify(setup) + "\n");
-        }
+        emitJson(true, null, { ...setup });
         exit();
     }, [setup, exit]);
 
