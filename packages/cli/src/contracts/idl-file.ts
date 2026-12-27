@@ -44,6 +44,14 @@ export function contractIdlForSlot(file: ContractIdlFile, slot: number, codeHash
 
 export function saveContractIdl(slot: number, contract: ContractIdlArtifact, path = DEFAULT_IDL_PATH): ContractIdlFile {
     const file = loadContractIdlFile(path);
+
+    // a contract has one slot per project: an older one is from another chain, and `gen` could not tell the two apart.
+    for (const [recordedSlot, recorded] of Object.entries(file.contracts)) {
+        if (recorded.name === contract.name) {
+            delete file.contracts[recordedSlot];
+        }
+    }
+
     file.contracts[String(slot)] = contract;
     const parsed = parseContractIdlFile(file);
     writeFileSync(path, JSON.stringify(parsed, null, 2) + "\n");

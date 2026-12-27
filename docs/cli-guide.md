@@ -584,6 +584,9 @@ in the current project. Each slot entry may contain:
 - the contract IDL;
 - deployed code hash.
 
+A contract has one entry: deploying it at a new slot removes the old one.
+`qinit test` writes nothing when it starts, and stops, its own node.
+
 Call and debug lookup reject a local artifact when both the local and deployed
 code hashes exist and differ. This prevents an upgraded slot from being decoded
 with stale local metadata.

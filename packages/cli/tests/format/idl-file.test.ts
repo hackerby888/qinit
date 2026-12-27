@@ -43,6 +43,21 @@ test("the IDL file stores contracts by slot", () => {
     expect(JSON.parse(readFileSync(path, "utf8")).version).toBe(QINIT_IDL_VERSION);
 });
 
+test("a contract that moved keeps only its new slot, and the others keep theirs", () => {
+    const root = mkdtempSync(join(tmpdir(), "qinit-idl-moved-"));
+    const path = join(root, "qinit.idl.json");
+    const slots = () => Object.values(loadContractIdlFile(path).contracts).map((recorded) => `${recorded.name}@${recorded.slot}`);
+
+    saveContractIdl(28, { ...contract, name: "Callee" }, path);
+    saveContractIdl(29, { ...contract, slot: 29 }, path);
+    saveContractIdl(31, { ...contract, slot: 31 }, path);
+    expect(slots()).toEqual(["Callee@28", "Counter@31"]);
+
+    // a chain reset can hand out a lower slot than before.
+    saveContractIdl(30, { ...contract, slot: 30 }, path);
+    expect(slots()).toEqual(["Callee@28", "Counter@30"]);
+});
+
 test("a file from an older Qinit is discarded, and the next save rewrites it", () => {
     const root = mkdtempSync(join(tmpdir(), "qinit-idl-stale-"));
     const path = join(root, "qinit.idl.json");
