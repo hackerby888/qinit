@@ -149,3 +149,42 @@ test.skipIf(!haveCore || !canListen)(
     },
     120_000,
 );
+
+test.skipIf(!haveCore || !canListen)(
+    "a deploy to a throwaway chain records nothing, so it cannot claim another project's slot",
+    async () => {
+        const root = mkdtempSync(join(tmpdir(), "qinit-throwaway-deploy-"));
+        const shared = await new EngineServer().start(0);
+        const throwaway = await new EngineServer().start(0);
+        const deploy = (project: string, rpcBaseUrl: string, recordIdl?: boolean) => {
+            const projectRoot = join(root, project);
+            const contractPath = join(projectRoot, "contracts", "Counter.h");
+            mkdirSync(join(projectRoot, "contracts"), { recursive: true });
+            copyFileSync(resolve(import.meta.dir, "../../../../fixtures/Counter.h"), contractPath);
+            return deployProjectContracts(
+                { projectRoot, contractPath, name: "Counter", core: core!, rpcBaseUrl, outDir: join(projectRoot, "dist"), compiler: "typescript", recordIdl },
+                () => {},
+            );
+        };
+
+        try {
+            const owner = await deploy("owner", shared.rpcBaseUrl);
+            expect(owner.error).toBeUndefined();
+            expect(existsSync(join(root, "owner", "qinit.idl.json"))).toBe(true);
+
+            const tested = await deploy("other", throwaway.rpcBaseUrl, false);
+            expect(tested.error).toBeUndefined();
+            expect(tested.slot).toBe(owner.slot);
+            expect(existsSync(join(root, "other", "qinit.idl.json"))).toBe(false);
+
+            const other = await deploy("other", shared.rpcBaseUrl);
+            expect(other.ok).toBe(false);
+            expect(other.error).toContain("this project never deployed");
+        } finally {
+            shared.stop();
+            throwaway.stop();
+            rmSync(root, { recursive: true, force: true });
+        }
+    },
+    120_000,
+);

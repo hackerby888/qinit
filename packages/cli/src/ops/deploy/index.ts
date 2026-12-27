@@ -35,6 +35,8 @@ export interface DeployOpts {
     slotOverride?: number;
     outDir?: string;
     idlPath?: string;
+    // false leaves the IDL file alone: the chain ends with this run, so its slots say nothing about the project's own.
+    recordIdl?: boolean;
     skipVerify?: boolean;
     buildRules?: boolean;
     // Redeploy over a changed StateData layout without a MIGRATE handler, keeping the old bytes as they are.
@@ -220,7 +222,7 @@ async function runDeployment(options: DeployOpts, rpc: LiteRpc, staging: Staging
     }
 
     const saveIdl = () => {
-        if (!build.idl) {
+        if (!build.idl || options.recordIdl === false) {
             return;
         }
 

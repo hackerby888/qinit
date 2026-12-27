@@ -195,6 +195,8 @@ export function Test({ commandArgs }: { commandArgs: CommandArguments }) {
                         slotOverride: requestedSlot === undefined ? undefined : parseContractSlot(requestedSlot),
                         skipVerify,
                         allowStateCarryover,
+                        // a node this run starts and stops is not where the project is deployed
+                        recordIdl: !engineSrv && (!ownNode || keepNode),
                         compiler: resolveCompilerBackend(requestedCompiler),
                     },
                     (e: DeploymentEvent) => {

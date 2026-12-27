@@ -47,9 +47,9 @@ function contractEvent(emit: (event: DeploymentEvent) => void, contract: Contrac
     emit({ note: `${contract.kind} ${contract.name} @ ${contract.slot}: ${contract.status}${source}`, contract });
 }
 
-async function saveBuiltMetadata(rpc: LiteRpc, built: BuiltContract, idlPath: string): Promise<void> {
+async function saveBuiltMetadata(rpc: LiteRpc, built: BuiltContract, idlPath: string, recordIdl: boolean): Promise<void> {
     await rpc.putContractSource(built.contract.slot, built.contract.source);
-    if (!built.result.idl) {
+    if (!built.result.idl || !recordIdl) {
         return;
     }
 
@@ -82,6 +82,8 @@ export async function deployProjectContracts(
         allowStateCarryover?: boolean;
         // contract name -> raw state file it starts from; a named contract is redeployed even when its code is unchanged
         initialStates?: Readonly<Record<string, string>>;
+        // false for a chain that ends with this run: its slots stay out of qinit.idl.json
+        recordIdl?: boolean;
         compiler: CompilerBackend;
         // Deploying is not submitting to Core, so cheatcodes stay on unless the caller says otherwise.
         cheats?: CheatMode;
@@ -363,7 +365,7 @@ export async function deployProjectContracts(
         }
         if (skippable && occupant?.name === built.contract.name && normalizedHash(occupant.codeHash) === normalizedHash(built.hash)) {
             try {
-                await saveBuiltMetadata(rpc, built, resolve(options.projectRoot, DEFAULT_IDL_PATH));
+                await saveBuiltMetadata(rpc, built, resolve(options.projectRoot, DEFAULT_IDL_PATH), options.recordIdl !== false);
             } catch (error: any) {
                 emit({ topic: "metadata", note: `${built.contract.name}: ${String(error?.message ?? error)}` });
             }
@@ -441,6 +443,7 @@ async function deployBuiltContract(
         skipVerify?: boolean;
         buildRules?: boolean;
         allowStateCarryover?: boolean;
+        recordIdl?: boolean;
         compiler: CompilerBackend;
     },
     backend: NodeBackendIdentity["backend"],
@@ -461,6 +464,7 @@ async function deployBuiltContract(
             skipVerify: options.skipVerify,
             buildRules: options.buildRules,
             allowStateCarryover: options.allowStateCarryover,
+            recordIdl: options.recordIdl,
             initialStatePath,
             compiler: options.compiler,
             backend,
