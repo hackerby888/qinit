@@ -751,6 +751,7 @@ export async function runContractTesting(
                 throw new ContractAbort(code >>> 0);
             },
             transferTyped: (destOff: number, amount: bigint, type: number): bigint => synced(() => sim.host.transfer(mainSlot, id32(destOff), amount, type & 0xff, originator())),
+            payDividend: (destOff: number, amount: bigint, name: bigint, issuerOff: number): bigint => synced(() => sim.host.payDividend(mainSlot, id32(destOff), amount, id32(issuerOff), name, originator())),
             initialTick: (): number => sim.host.initialTick() >>> 0,
             numberOfTickTransactions: (): number => sim.host.numberOfTickTransactions(),
             queryFeeReserve: (ci: number): bigint => sim.host.queryFeeReserve(mainSlot, ci >>> 0),

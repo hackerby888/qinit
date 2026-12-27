@@ -96,6 +96,7 @@ const HOST_WEIGHT: Record<string, bigint> = {
     logBytes: 1n,
     transfer: 10n,
     transferTyped: 10n,
+    payDividend: 10n,
     burn: 10n,
     isAssetIssued: 2n,
     issueAsset: 50n,
@@ -194,6 +195,7 @@ export interface HostServices {
     resumeLog(): void;
     // originator is the calling frame's, which a contract's incoming-transfer callback observes; absent for a transfer no contract made.
     transfer(slot: number, dest: Id, amount: bigint, transferType: number, originator?: Id): bigint;
+    payDividend(slot: number, dest: Id, amount: bigint, issuer: Id, name: bigint, originator?: Id): bigint;
     burn(slot: number, amount: bigint, burnedFor: number): bigint;
     getEntity(id: Id): Entity | null;
     isContractId(id: Id): number;
@@ -303,6 +305,7 @@ export const MUTATING_LHOST_IMPORTS: readonly LhostImportName[] = [
     "logBytes",
     "transfer",
     "transferTyped",
+    "payDividend",
     "burn",
     "issueAsset",
     "transferShareOwnershipAndPossession",
@@ -1149,6 +1152,12 @@ export class Contract {
                 const dest = u8().slice(destOff, destOff + 32);
                 const r = this.host.transfer(this.slot, dest, amount, type & 0xff, contextView().originator.slice() as Id);
                 this.recHost("transfer", () => `→ ${shortId(dest)} ${amount} (type ${type & 0xff})${r < 0n ? " ✗" : ""}`);
+                return r;
+            },
+            payDividend: (destOff: number, amount: bigint, name: bigint, issuerOff: number) => {
+                const dest = u8().slice(destOff, destOff + 32);
+                const r = this.host.payDividend(this.slot, dest, amount, u8().slice(issuerOff, issuerOff + 32), name, contextView().originator.slice() as Id);
+                this.recHost("payDividend", () => `→ ${shortId(dest)} ${amount}${r < 0n ? " ✗" : ""}`);
                 return r;
             },
             burn: (amount: bigint, burnedFor: number) => {

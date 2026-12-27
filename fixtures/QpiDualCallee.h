@@ -13,6 +13,12 @@ struct QpiDualCallee : public ContractBase
         uint64 rightsCallbacks;
         sint64 rightsFeesReceived;
         sint64 nestedReleaseReturn;
+        uint64 incomingTransfers;
+        sint64 incomingAmount;
+        uint64 incomingType;
+        uint64 incomingDividendName;
+        uint64 incomingDividendOfSource;
+        sint64 nestedDividendReturn;
     };
 
     struct Add_input { uint64 amount; };
@@ -134,6 +140,39 @@ struct QpiDualCallee : public ContractBase
         output.nestedReleaseReturn = state.get().nestedReleaseReturn;
     }
 
+    // keeps what the last incoming payment said of itself; a payment on to a contract from inside the callback is refused.
+    // the issuer is kept as "the payer issued it", so the state does not depend on the payer's slot.
+    POST_INCOMING_TRANSFER()
+    {
+        state.mut().incomingTransfers++;
+        state.mut().incomingAmount = input.amount;
+        state.mut().incomingType = input.type;
+        state.mut().incomingDividendName = input.dividendAsset.assetName;
+        state.mut().incomingDividendOfSource = input.dividendAsset.issuer == input.sourceId ? 1 : 0;
+        state.mut().nestedDividendReturn = qpi.payDividend(input.sourceId, 1, input.dividendAsset);
+    }
+
+    struct Incoming_input {};
+    struct Incoming_output
+    {
+        uint64 transfers;
+        sint64 amount;
+        uint64 type;
+        uint64 dividendName;
+        uint64 dividendOfSource;
+        sint64 nestedDividendReturn;
+    };
+
+    PUBLIC_FUNCTION(Incoming)
+    {
+        output.transfers = state.get().incomingTransfers;
+        output.amount = state.get().incomingAmount;
+        output.type = state.get().incomingType;
+        output.dividendName = state.get().incomingDividendName;
+        output.dividendOfSource = state.get().incomingDividendOfSource;
+        output.nestedDividendReturn = state.get().nestedDividendReturn;
+    }
+
     REGISTER_USER_FUNCTIONS_AND_PROCEDURES()
     {
         REGISTER_USER_PROCEDURE(Add, 1);
@@ -143,5 +182,6 @@ struct QpiDualCallee : public ContractBase
         REGISTER_USER_PROCEDURE(Warp, 3);
         REGISTER_USER_FUNCTION(Observe, 3);
         REGISTER_USER_FUNCTION(Rights, 4);
+        REGISTER_USER_FUNCTION(Incoming, 5);
     }
 };

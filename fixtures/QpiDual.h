@@ -724,6 +724,24 @@ struct QpiDual : public ContractBase
         state.mut().rightsManagedAfter = output.managedBySelf;
     }
 
+    struct Dividend_input { uint64 calleeIndex; };
+    struct Dividend_output
+    {
+        sint64 notIssued;
+        sint64 paid;
+    };
+    struct Dividend_locals { Asset asset; };
+
+    // a dividend of an asset nobody issued moves nothing; one of the shares Rights issued reaches the callee with their name on it.
+    PUBLIC_PROCEDURE_WITH_LOCALS(Dividend)
+    {
+        locals.asset.issuer = SELF;
+        locals.asset.assetName = 0x454E4F4Eull;
+        output.notIssued = qpi.payDividend(id(input.calleeIndex, 0, 0, 0), 3, locals.asset);
+        locals.asset.assetName = 0x535448474952ull;
+        output.paid = qpi.payDividend(id(input.calleeIndex, 0, 0, 0), 3, locals.asset);
+    }
+
     REGISTER_USER_FUNCTIONS_AND_PROCEDURES()
     {
         REGISTER_USER_PROCEDURE(Run, 1);
@@ -732,5 +750,6 @@ struct QpiDual : public ContractBase
         REGISTER_USER_FUNCTION(Read, 1);
         REGISTER_USER_PROCEDURE(Burn, 4);
         REGISTER_USER_PROCEDURE(Rights, 5);
+        REGISTER_USER_PROCEDURE(Dividend, 6);
     }
 };

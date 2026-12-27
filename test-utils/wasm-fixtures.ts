@@ -8,6 +8,8 @@ import COUNTER_SOURCE from "../fixtures/Counter.h" with { type: "text" };
 import COUNTER_V2_SOURCE from "../fixtures/CounterV2.h" with { type: "text" };
 import DIGEST_PROBE_SOURCE from "../fixtures/DigestProbe.h" with { type: "text" };
 import DIVIDEND_SOURCE from "../fixtures/Dividend.h" with { type: "text" };
+import DIVIDEND_PAYER_SOURCE from "../fixtures/DividendPayer.h" with { type: "text" };
+import DIVIDEND_SINK_SOURCE from "../fixtures/DividendSink.h" with { type: "text" };
 import EPOCH_WITNESS_SOURCE from "../fixtures/EpochWitness.h" with { type: "text" };
 import FAULT_ZOO_SOURCE from "../fixtures/FaultZoo.h" with { type: "text" };
 import HOOK_FAULT_SOURCE from "../fixtures/HookFault.h" with { type: "text" };
@@ -92,6 +94,8 @@ export const wasmFixtureManifest = {
     DigestProbe: fixture("DigestProbe.h", DIGEST_PROBE_SOURCE, "DigestProbe", 29),
     DigestProbeDyn0: fixture("DigestProbe.h", DIGEST_PROBE_SOURCE, "DigestProbe", TEST_SLOT_LAYOUT.slotBase),
     Dividend: fixture("Dividend.h", DIVIDEND_SOURCE, "Dividend", 28),
+    DividendPayer: fixture("DividendPayer.h", DIVIDEND_PAYER_SOURCE, "DividendPayer", 29),
+    DividendSink: fixture("DividendSink.h", DIVIDEND_SINK_SOURCE, "DividendSink", 28),
     EpochWitness: fixture("EpochWitness.h", EPOCH_WITNESS_SOURCE, "EpochWitness", 28),
     FaultZoo: fixture("FaultZoo.h", FAULT_ZOO_SOURCE, "FaultZoo", 28),
     HookFault: fixture("HookFault.h", HOOK_FAULT_SOURCE, "HookFault", 29),

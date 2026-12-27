@@ -349,6 +349,40 @@ const ORACLE_ROWS: Row[] = [
     },
 ];
 
+// DividendSink's Last (function 1) hands back the label its callback was given: the issuer at 48, the asset name at 80, as its state keeps them.
+const DIVIDEND_NAME = 0x41564944;
+const lastLabel = `(drop (call $query (i32.const ${VAULT}) (i32.const 1) (i32.const ${IN}) (i32.const 0) (i32.const ${OUT}) (i32.const 136)))`;
+const LABEL_ROWS: Row[] = [
+    {
+        name: "a fired callback is told the asset its qu are a dividend of",
+        body: [
+            `(drop (call $firePit (i32.const ${USER}) (i32.const ${VAULT_ID}) (i64.const 100) (i32.const 2) (i32.const ${MAIN_ID}) (i64.const ${DIVIDEND_NAME})))`,
+            lastLabel,
+            observe("a", OUT + 48),
+            observe("b", OUT + 80),
+        ].join(" "),
+        expect: [MAIN, DIVIDEND_NAME],
+    },
+    {
+        name: "a fired callback with no label is told none",
+        body: [notify, lastLabel, observe("a", OUT + 48), observe("b", OUT + 80)].join(" "),
+        expect: [0, 0],
+    },
+    {
+        name: "the runner's payDividend pays for the contract under test, and the shadow sees what the callback wrote",
+        body: [
+            fund(USER),
+            `(i64.store (i32.const ${KEY}) (i64.const ${DIVIDEND_NAME}))`,
+            `(i64.store (i32.const ${KEY + 8}) (i64.const 100))`,
+            `(drop (call $invoke (i32.const ${MAIN}) (i32.const 2) (i32.const ${KEY}) (i32.const 16) (i64.const 1000) (i32.const ${USER}) (i32.const ${OUT}) (i32.const 8)))`,
+            shadow(VAULT),
+            `(global.set $a (call $payDividend (i32.const ${VAULT_ID}) (i64.const 300) (i64.const ${DIVIDEND_NAME}) (i32.const ${MAIN_ID})))`,
+            observe("b", SHADOW + 80),
+        ].join(" "),
+        expect: [700, DIVIDEND_NAME],
+    },
+];
+
 const INIT_COUNT_SOURCE = `using namespace QPI;
 struct InitCount2 {};
 struct InitCount : public ContractBase {
@@ -405,6 +439,7 @@ async function runner(rows: readonly Row[]): Promise<Uint8Array> {
   (import "thost" "q_call_notification" (func $callNotification (param i32 i32 i32 i32) (result i32)))
   (import "thost" "t_report" (func $report (param i32 i32 i32 i32 i32)))
   (import "lhost" "transfer" (func $transfer (param i32 i64) (result i64)))
+  (import "lhost" "payDividend" (func $payDividend (param i32 i64 i64 i32) (result i64)))
   (import "lhost" "liteInvokeProcedure" (func $liteInvoke (param i32 i32 i32 i32 i32 i32 i64) (result i32)))
   (import "lhost" "liteCallFunction" (func $liteCall (param i32 i32 i32 i32 i32 i32) (result i32)))
   (import "lhost" "dayOfWeek" (func $dayOfWeek (param i32 i32 i32) (result i32)))
@@ -502,6 +537,15 @@ test("host calls that run contract code keep the runner's state shadow in step w
         [MAIN]: await loadWasmFixture("Vault29"),
     });
     expect(observed(results)).toEqual(expected(SYNC_ROWS));
+    expect(results.every((result) => result.passed)).toBe(true);
+}, 60_000);
+
+test("a dividend label reaches the contract from a fired callback and from the runner's payDividend", async () => {
+    const results = await runContractTesting(await runner(LABEL_ROWS), {
+        [VAULT]: await loadWasmFixture("DividendSink"),
+        [MAIN]: await loadWasmFixture("DividendPayer"),
+    });
+    expect(observed(results)).toEqual(expected(LABEL_ROWS));
     expect(results.every((result) => result.passed)).toBe(true);
 }, 60_000);
 

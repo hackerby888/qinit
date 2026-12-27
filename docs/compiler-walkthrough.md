@@ -241,7 +241,7 @@ See [`driver/header.ts`](../packages/compiler/src/driver/header.ts) and [`driver
 Core declares the ABI with C preprocessor rows, in `src/extensions/wasm/shared/abi_metadata.h`:
 
 ```cpp
-#define WASM_ABI_VERSION 8u
+#define WASM_ABI_VERSION 9u
 
 #define WASM_SYSTEM_PROCEDURE_ROWS(X) \
     X(INITIALIZE, 0, initialize, __initializeEmpty) \
@@ -260,7 +260,7 @@ Qinit reads those rows and converts them into a TypeScript object:
 
 ```ts
 {
-  abiVersion: 8,
+  abiVersion: 9,
   lhost: [
     { name: "tick", params: [], results: ["i32"] },
     {
@@ -283,7 +283,7 @@ The version is the one at the time of writing. Core raises it whenever a host im
 Then `assembleQpiHeader()` inserts a generated comment into its returned string:
 
 ```text
-//__QINIT_WASM_ABI__{"abiVersion":8,...}
+//__QINIT_WASM_ABI__{"abiVersion":9,...}
 ```
 
 That JSON exists only in Qinit's assembled in-memory header snapshot. It is not expected to exist in core's physical header files.

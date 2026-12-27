@@ -312,6 +312,7 @@ export class QubicSimulator {
             pauseLog: () => this.logStore?.pause(),
             resumeLog: () => this.logStore?.resume(),
             transfer: (slot, dest, amount, type, originator) => this.transfer(slot, dest, amount, type, originator),
+            payDividend: (slot, dest, amount, issuer, name, originator) => this.payDividend(slot, dest, amount, { issuer, name }, originator),
             burn: (slot, amount, burnedFor) => this.burn(slot, amount, burnedFor),
             getEntity: (id) => this.getEntity(id),
             queryFeeReserve: (callerSlot, contractIndex) => this.fees.queryFeeReserve(callerSlot, contractIndex),
@@ -752,6 +753,15 @@ export class QubicSimulator {
         this.logQuTransfer(source, destination, amount);
 
         return remaining;
+    }
+
+    // core's payDividend: a transfer that names the asset it is a dividend of, refused when no such asset is issued.
+    private payDividend(slot: number, destination: Id, amount: bigint, dividendAsset: DividendAsset, originator?: Id): bigint {
+        if (!this.assets.isAssetIssued(dividendAsset.issuer, dividendAsset.name)) {
+            return INVALID_AMOUNT;
+        }
+
+        return this.transfer(slot, destination, amount, TRANSFER_TYPE_QPI_TRANSFER, originator, dividendAsset);
     }
 
     private burn(slot: number, amount: bigint, burnedFor: number): bigint {

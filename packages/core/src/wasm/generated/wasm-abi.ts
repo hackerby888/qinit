@@ -1,6 +1,6 @@
 // Generated from core-lite Wasm shared ABI headers. Do not edit.
 export const WASM_ABI_METADATA = {
-  "abiVersion": 8,
+  "abiVersion": 9,
   "lhost": [
     {
       "name": "beginFn",
@@ -83,6 +83,18 @@ export const WASM_ABI_METADATA = {
       "name": "transferTyped",
       "params": [
         "i32",
+        "i64",
+        "i32"
+      ],
+      "results": [
+        "i64"
+      ]
+    },
+    {
+      "name": "payDividend",
+      "params": [
+        "i32",
+        "i64",
         "i64",
         "i32"
       ],

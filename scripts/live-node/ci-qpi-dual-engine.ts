@@ -549,6 +549,38 @@ async function execute(base: string, rpc: LiteRpc, artifacts: Artifact[], compil
         );
     }
 
+    // a dividend of an asset nobody issued moves nothing; one of the shares Rights issued reaches the callee's callback with their name on it.
+    const dividend = await invokeProcedure({
+        seed,
+        rpcBaseUrl: base,
+        rpc,
+        contractIndex: driver.slot,
+        procedureId: 6,
+        amount: 0,
+        inputFormat: `${callee.slot}uint64`,
+        tick: (await rpc.tickInfo()).tick + 6,
+        confirm: true,
+        confirmTimeoutMs: 60_000,
+    });
+    if (!dividend.ok || !dividend.confirmed || !dividend.included) {
+        fail(`${base} ${compiler} Dividend was not included: ${JSON.stringify(dividend)}`);
+    }
+    const dividendEntry = (await rpc.debugTrace(rightsEntry?.seq ?? burnTraceStart, 32)).entries.find(
+        (entry) => entry.index === driver.slot && entry.entry === 6 && entry.kind === 1 && entry.ok,
+    );
+    const dividendWords = dividendEntry ? new DataView(hexToBytes(dividendEntry.outHex).buffer) : undefined;
+    if (dividendWords?.getBigInt64(0, true) !== INVALID_AMOUNT || !(dividendWords.getBigInt64(8, true) >= 0n)) {
+        fail(`${base} ${compiler} dividend output: not issued ${dividendWords?.getBigInt64(0, true)}, paid ${dividendWords?.getBigInt64(8, true)}`);
+    }
+    // the callee's last incoming payment: its count (two rights fees, then the dividend), amount, type qpiTransfer, the asset's name, that the payer issued it, and its own payment from inside the callback.
+    const incoming = viewOf(await rpc.querySmartContract(callee.slot, 5, new Uint8Array(0)));
+    const incomingExpected = [3n, 3n, 2n, 0x535448474952n, 1n, INVALID_AMOUNT];
+    incomingExpected.forEach((value, index) => {
+        if (incoming.getBigInt64(index * 8, true) !== value) {
+            fail(`${base} ${compiler} callee incoming word ${index}: ${incoming.getBigInt64(index * 8, true)} != ${value}`);
+        }
+    });
+
     await plainTransfer(base, rpc, driver.slot, seed);
     await plainTransfer(base, rpc, driver.slot, seed);
 
