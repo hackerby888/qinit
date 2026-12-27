@@ -62,6 +62,9 @@ function bareNamePolicyFor(programAnalysis: ProgramAnalysis, name: string, scope
 
 /** The keys a scoped name may be indexed under, most specific first: as written, the scopes it can be reached from, then its tail, which a using or a name written through its own contract gave it. */
 export function scopedLookupKeys(name: string, context: NamespaceLookupContext = { usingNamespaces: [] }): string[] {
+    // a name with a path from the file's scope is the key of one declaration: its tail may be a nearer one's.
+    if (name.startsWith("::")) return [name];
+
     const keys: string[] = [];
     const add = (key: string) => {
         if (!keys.includes(key)) keys.push(key);

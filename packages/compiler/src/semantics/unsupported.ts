@@ -33,6 +33,9 @@ const FEATURE_TEXT: Record<UnsupportedFeature, FeatureText> = {
     [UnsupportedFeature.SHARED_STRUCT_NAME]: {
         noun: "functions in the scope of a second struct named",
     },
+    [UnsupportedFeature.HIDDEN_FILE_NAME]: {
+        noun: "file-scope name hidden by a nearer one",
+    },
 };
 
 const CLANG_REMEDY = "the TypeScript compiler does not implement this yet; build this contract with clang";

@@ -229,7 +229,7 @@ export class ExpressionParser {
                 this.parser.state.expect(TokenKind.R_BRACE, "brace init");
                 expression = {
                     kind: AstKind.CONSTRUCT,
-                    type: { kind: AstKind.NAME, name },
+                    type: { kind: AstKind.NAME, name, fileScoped: expression.kind === AstKind.IDENTIFIER && expression.fileScoped, span: expression.span },
                     callArguments,
                     span: expression.span,
                 };
@@ -480,9 +480,15 @@ export class ExpressionParser {
             this.parser.state.expect(TokenKind.R_BRACE, "initializer list");
             return { kind: AstKind.INITIALIZER_LIST, expressions, span: tok.span };
         }
+        // after `>` a leading `::` was not folded into its name: `a > ::b`.
+        if (tok.kind === TokenKind.D_COLON && this.parser.state.peek(1).kind === TokenKind.IDENTIFIER) {
+            this.parser.state.next();
+            this.parser.state.peek().fileScoped = true;
+        }
+        const fileScoped = this.parser.state.peek().fileScoped;
         const name = this.parser.types.parseQualifiedName();
         if (name) {
-            return { kind: AstKind.IDENTIFIER, name, span: tok.span };
+            return { kind: AstKind.IDENTIFIER, name, fileScoped, span: tok.span };
         }
         // Error recovery
         this.parser.state.diagnostics.push({

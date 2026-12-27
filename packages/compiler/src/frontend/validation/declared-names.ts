@@ -1,6 +1,6 @@
 // The scopes of the user's own declarations. Two scopes may declare an enum or a constant of one name, so each gets a key of its own, and every use is spelled with the key of the one C++ finds.
 import { AstKind } from "../../shared/enums";
-import type { ClassTemplateDecl, Declaration, EnumDecl, StructDecl, TemplateParam, TypeSpec } from "../../ast";
+import type { ClassTemplateDecl, Declaration, EnumDecl, HiddenName, Span, StructDecl, TemplateParam, TypeSpec } from "../../ast";
 
 /** What a name leads to: the key of an enum or a constant, a scope, or a parameter of a template. One with no key is left as written. */
 interface Named {
@@ -29,12 +29,16 @@ export class DeclaredScope {
     private contractNames: ReadonlySet<string> | null = new Set();
     // a template with a body for some arguments. The parser drops the arguments before `::`, so from outside no one body is meant.
     private specialized = false;
+    // kept by the file's scope: the names written after a leading `::` that no key tells from a nearer one.
+    readonly unread: (Omit<HiddenName, "span"> & { span?: Span })[] = [];
 
     constructor(
         private readonly parent: DeclaredScope | null = null,
         private readonly prefix = "",
         // a struct or a body: what it declares has a path, where a namespace's is registered by the namespace.
         private readonly givesPaths = false,
+        // the names the unit writes after a leading `::`, for the file's scope.
+        private readonly fileScoped: ReadonlySet<string> = new Set(),
     ) {}
 
     /** The scope a declaration opens; this one when it opens none. */
@@ -53,6 +57,22 @@ export class DeclaredScope {
     /** A name as this scope reads it: the key of the enum or the constant it means, or as written when it means anything else. */
     spell(written: string): string {
         return this.find(written)?.key ?? written;
+    }
+
+    /** A name written after a leading `::`: the file's own, past any local and any nearer scope. One that no key tells from the nearer one is kept in `unread`. */
+    spellFromFile(written: string, local: boolean, inFunction: boolean, span?: Span): string {
+        let file: DeclaredScope = this;
+        while (file.parent) file = file.parent;
+
+        const first = written.split("::")[0];
+        // what the contract declares too is found by its bare name first, so only a key reaches the file's.
+        if (!local && !file.contractNames?.has(first) && this.nearest(first) === file.member(first)) return this.spell(written);
+
+        const key = file.find(written)?.key;
+        if (key?.startsWith("::")) return key;
+
+        file.unread.push({ name: written, span, inFunction });
+        return written;
     }
 
     namesParameter(name: string): boolean {
@@ -158,17 +178,23 @@ export class DeclaredScope {
         this.names.set(name, { key: `${path}${name}`, scope });
     }
 
-    // the path to register a declaration under when its bare name is not its own: it stands in a struct or a body, or a contract can declare the name too.
+    // the path to register a declaration under when its bare name is not its own: it stands in a struct or a body, a contract can declare the name too, or it is written after `::`.
     private pathOf(declared: string[]): string | undefined {
         if (this.givesPaths) return this.prefix || undefined;
 
-        return !this.parent && declared.some((name) => this.contractNames?.has(name) ?? true) ? "::" : undefined;
+        return !this.parent && declared.some((name) => this.fileScoped.has(name) || (this.contractNames?.has(name) ?? true)) ? "::" : undefined;
+    }
+
+    private nearest(name: string): Named | undefined {
+        let found: Named | undefined;
+        for (let scope: DeclaredScope | null = this; scope && !found; scope = scope.parent) found = scope.member(name);
+
+        return found;
     }
 
     private find(written: string): Named | undefined {
         const [first, ...rest] = written.split("::");
-        let found: Named | undefined;
-        for (let scope: DeclaredScope | null = this; scope && !found; scope = scope.parent) found = scope.member(first);
+        let found = this.nearest(first);
 
         while (found && rest.length) {
             const { scope, instance }: Named = found;

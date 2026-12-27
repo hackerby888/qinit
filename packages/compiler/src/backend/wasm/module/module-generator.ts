@@ -1,7 +1,9 @@
 import "../functions/function-lowering-services";
-import type { Declaration, StructDecl } from "../../../ast";
+import type { Declaration, HiddenName, StructDecl } from "../../../ast";
 import type { SemanticAnalyzer } from "../../../semantics/semantic-analysis";
 import { refuseSharedNames } from "../../../semantics/struct-index";
+import { unsupportedError } from "../../../semantics/unsupported";
+import { UnsupportedFeature } from "../../../shared/enums";
 import { emitModule, type ModuleSpecification } from "../framework";
 import { emitFunction, emitHelperFunction } from "../functions/function-emitter";
 import type { ContractIdl } from "@qinit/proto/contract-idl";
@@ -16,6 +18,7 @@ import { buildContractIdl } from "../idl";
 export interface ModuleGenerationRequest {
     translationUnit: {
         declarations: Declaration[];
+        hidden?: HiddenName[];
     };
     semanticAnalysis: SemanticAnalyzer;
     contractName: string;
@@ -31,6 +34,10 @@ export interface ModuleGenerationRequest {
 }
 
 export function generateWasmModule(request: ModuleGenerationRequest): string {
+    // this backend reads a name by its spelling, and no spelling tells this one from the nearer one.
+    const hidden = request.translationUnit.hidden?.[0];
+    if (hidden) throw unsupportedError(UnsupportedFeature.HIDDEN_FILE_NAME, hidden.span, `::${hidden.name}`);
+
     const prepared = prepareContractModule({
         translationUnit: request.translationUnit,
         semanticAnalysis: request.semanticAnalysis,

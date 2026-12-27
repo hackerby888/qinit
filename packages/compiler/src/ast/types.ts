@@ -8,12 +8,14 @@ export type TypeSpec =
     | {
           kind: AstKind.NAME;
           name: string;
+          fileScoped?: boolean; // written after a leading `::`
           span?: Span;
       } // uint64, id, m256i, sint32, etc.
     | {
           kind: AstKind.TEMPLATE_INSTANCE;
           name: string;
           callArguments: TypeSpec[];
+          fileScoped?: boolean;
           span?: Span;
       } // HashMap<id, uint64, 1024>
     | {

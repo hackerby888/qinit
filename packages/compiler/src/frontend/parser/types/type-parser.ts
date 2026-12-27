@@ -101,6 +101,7 @@ export class TypeParser {
                 kind: AstKind.TEMPLATE_INSTANCE,
                 name,
                 callArguments,
+                fileScoped: tok.fileScoped,
                 span: tok.span,
             };
             // Dependent member type: `Selector<args>::type` — the nested type of a template instance.
@@ -111,7 +112,7 @@ export class TypeParser {
             }
             return inst;
         }
-        return { kind: AstKind.NAME, name, span: tok.span };
+        return { kind: AstKind.NAME, name, fileScoped: tok.fileScoped, span: tok.span };
     }
 
     /** The arguments of `Name<...>`, from its `<` through its `>`. */
@@ -205,11 +206,6 @@ export class TypeParser {
     // `qualifierArguments` receives the arguments written on the last qualifier: `<uint8>` of `Holder<uint8>::pick`.
     parseQualifiedName(stopAtAngle = false, qualifierArguments?: TypeSpec[]): string {
         const parts: string[] = [];
-        // A leading `::` names the global scope explicitly, and global declarations are keyed unqualified,
-        // so consuming it yields the key the resolver already uses: `::threshold` -> `threshold`.
-        if (this.parser.state.peek().kind === TokenKind.D_COLON && this.parser.state.peek(1).kind === TokenKind.IDENTIFIER) {
-            this.parser.state.next();
-        }
         while (!this.parser.state.eof()) {
             const tok = this.parser.state.peek();
             if (stopAtAngle && tok.kind === TokenKind.IDENTIFIER && this.parser.state.peek(1).kind === TokenKind.L_ANGLE) {

@@ -12,7 +12,21 @@ export function tokenize(lexer: Lexer): Token[] {
     }
     lexer.tokens.push({ kind: TokenKind.EOF, text: "", span: lexer.span() });
     lexer.collapseTypeKeywords();
+    lexer.tokens = foldFileScopeQualifiers(lexer.tokens);
     return lexer.tokens;
+}
+
+// what `::` continues when it stands after it; after `>` only the parser can tell a closed argument list from a comparison.
+const QUALIFIES: ReadonlySet<TokenKind | undefined> = new Set([TokenKind.IDENTIFIER, TokenKind.R_ANGLE, TokenKind.R_SHIFT]);
+
+// a leading `::` names the file's scope: it is folded into the name after it, so `::Tone` parses wherever `Tone` does.
+function foldFileScopeQualifiers(tokens: Token[]): Token[] {
+    return tokens.filter((token, index) => {
+        const name = tokens[index + 1];
+        if (token.kind !== TokenKind.D_COLON || name?.kind !== TokenKind.IDENTIFIER || QUALIFIES.has(tokens[index - 1]?.kind)) return true;
+        name.fileScoped = true;
+        return false;
+    });
 }
 
 export function getTokens(lexer: Lexer): Token[] {

@@ -59,6 +59,7 @@ export class Parser {
 
         return {
             declarations,
+            fileScoped: new Set(this.state.tokens.filter((token) => token.fileScoped).map((token) => token.text)),
             span: {
                 start: start.start,
                 end: end.end,

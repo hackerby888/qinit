@@ -1,8 +1,9 @@
 // C99/C++ block scoping, lowered onto a flat set of function locals by alpha-renaming. One wasm local
 // per name per function means nothing resolved names against the block structure; renaming adds it.
-import { AstKind } from "../../shared/enums";
-import type { Declaration, Expression, FunctionDecl, FunctionTemplateDecl, Statement, TypeSpec, VariableDecl } from "../../ast";
+import { AstKind, DiagnosticSeverity } from "../../shared/enums";
+import type { Declaration, Expression, FunctionDecl, FunctionTemplateDecl, HiddenName, Span, Statement, TypeSpec, VariableDecl } from "../../ast";
 import { DeclaredScope } from "./declared-names";
+import type { ValidateDiagnostic } from "./validator-context";
 
 /** One block's bindings: the name as written -> the name it was given. */
 type Frame = Map<string, string>;
@@ -19,6 +20,7 @@ class FunctionScopes {
         readonly outerNames: ReadonlySet<string>,
         // the names outside every body; null for library code, which is spelled as it is written.
         readonly declared: DeclaredScope | null,
+        readonly inFunction = false,
     ) {}
 
     push(): void {
@@ -175,10 +177,22 @@ function subExpressions(expression: Expression): Expression[] {
 
 const NAME_CALLEE_KINDS: ReadonlySet<AstKind> = new Set([AstKind.IDENTIFIER, AstKind.QUALIFIED_NAME]);
 
+// a name written after a leading `::` is the file's own: no local and no nearer scope answers for it. Library code is spelled as it is written.
+function readFromFile(named: { name: string; fileScoped?: boolean; span?: Span }, scopes: FunctionScopes): boolean {
+    if (!named.fileScoped || !scopes.declared) return false;
+
+    const first = named.name.split("::")[0];
+    // a local declared after this read must not take it over.
+    scopes.noteRead(first);
+    named.name = scopes.declared.spellFromFile(named.name, scopes.resolve(first) !== null, scopes.inFunction, named.span);
+    return true;
+}
+
 /** Rewrite the identifiers in one expression against the bindings currently in scope. */
 function renameExpression(expression: Expression | undefined, scopes: FunctionScopes, inType = false): void {
     if (!expression) return;
     if (expression.kind === AstKind.IDENTIFIER) {
+        if (readFromFile(expression, scopes)) return;
         const bound = scopes.resolve(expression.name);
         if (bound === null) {
             scopes.noteRead(expression.name);
@@ -190,6 +204,8 @@ function renameExpression(expression: Expression | undefined, scopes: FunctionSc
         else if (bound !== expression.name) expression.name = bound;
         return;
     }
+    // the name a call is made by is no local, but one written after `::` is still read from the file's scope.
+    if ((expression.kind === AstKind.CALL || expression.kind === AstKind.TEMPLATE_CALL) && expression.callee.kind === AstKind.IDENTIFIER) readFromFile(expression.callee, scopes);
     for (const type of typesOf(expression)) renameType(type, scopes);
     for (const child of subExpressions(expression)) renameExpression(child, scopes, inType);
 }
@@ -215,6 +231,7 @@ function renameType(type: TypeSpec | undefined, scopes: FunctionScopes, asArgume
     if (!type) return;
     switch (type.kind) {
         case AstKind.NAME: {
+            if (readFromFile(type, scopes)) break;
             const bound = asArgument ? scopes.resolve(type.name) : null;
             if (bound !== null) type.name = bound === type.name ? `${bound}__blk0` : bound;
             else type.name = scopes.declared?.spell(type.name) ?? type.name;
@@ -225,6 +242,7 @@ function renameType(type: TypeSpec | undefined, scopes: FunctionScopes, asArgume
             renameType(type.element, scopes);
             break;
         case AstKind.TEMPLATE_INSTANCE:
+            readFromFile(type, scopes);
             for (const argument of type.callArguments) renameType(argument, scopes, true);
             break;
         case AstKind.EXPR_VALUE:
@@ -333,9 +351,9 @@ function resolveFunction(fn: FunctionDecl | FunctionTemplateDecl, outerNames: Re
     // what the function declares itself is seen in its body alone, so it goes into a scope of its own.
     const declared = names && names.ofFunction(fn.name, fn.span.start);
     if (fn.kind === AstKind.FUNCTION_TEMPLATE) declared?.declareParameters(fn.params);
-    const scopes = new FunctionScopes(taken, outerNames, declared);
+    const scopes = new FunctionScopes(taken, outerNames, declared, true);
     if (declared) {
-        renameType(fn.returnType, new FunctionScopes(taken, outerNames, names));
+        renameType(fn.returnType, new FunctionScopes(taken, outerNames, names, true));
         for (const parameter of parameters) {
             renameType(parameter.type, scopes);
             renameExpression(parameter.defaultValue, scopes);
@@ -428,14 +446,26 @@ export function withWrittenNames(text: string): string {
     return text.replace(/__blk\d+\b/g, "");
 }
 
+/** A hidden name as an error of the source itself. The clang build takes its IDL from this compiler, so it refuses both compilers. */
+export function hiddenNameDiagnostic({ name, span }: HiddenName): ValidateDiagnostic {
+    return { severity: DiagnosticSeverity.ERROR, message: `unsupported file-scope name hidden by a nearer one '::${name}' — give one of the two another name`, span };
+}
+
 // resolve every function body in the translation unit, members and templates included.
 // a unit that holds only bodies, as a library impl file does, also passes the names its header declares.
-// a contract's unit passes what its own enums and constants are spelled after: nothing, or the callee's name.
-export function resolveBlockScopes(declarations: Declaration[], headerDeclarations: Declaration[] = [], contractPrefix?: string): void {
+// a contract's unit passes what its own enums and constants are spelled after (nothing, or the callee's name) and the names it writes after `::`; it gets back those a nearer name hides.
+export function resolveBlockScopes(declarations: Declaration[], headerDeclarations: Declaration[] = [], contractPrefix?: string, fileScoped?: ReadonlySet<string>): HiddenName[] {
     const outerNames = new Set<string>();
     collectOuterNames(headerDeclarations, outerNames);
     collectOuterNames(declarations, outerNames);
-    const names = contractPrefix === undefined ? null : new DeclaredScope();
+    const names = contractPrefix === undefined ? null : new DeclaredScope(null, "", false, fileScoped);
     names?.declare(declarations, contractPrefix!);
     resolveIn(declarations, outerNames, names);
+
+    return (names?.unread ?? []).map(({ name, span, inFunction }) => {
+        // a refusal with no position would be dropped as one of the header's.
+        if (!span) throw new Error(`'::${name}' was parsed without a position`);
+
+        return { name, span, inFunction };
+    });
 }

@@ -5,7 +5,7 @@ import type { CompileOptions } from "./types";
 import type { QpiContext } from "./qpi-context";
 import { scanUnterminatedSource } from "./diagnostics";
 import { parseContractSource, preprocessContractSource } from "./contract-frontend";
-import { resolveBlockScopes } from "../frontend/validation/block-scope-resolver";
+import { hiddenNameDiagnostic, resolveBlockScopes } from "../frontend/validation/block-scope-resolver";
 import { isContractStruct } from "../frontend/validation/declared-names";
 
 export interface CalleeContext {
@@ -54,7 +54,8 @@ export function collectCalleeContext(options: CompileOptions, qpi: QpiContext): 
         }
 
         // a callee is parsed but not validated here; its bodies are lowered all the same, so their block scopes are resolved.
-        resolveBlockScopes(unit.declarations, [], `${callee.name}::`);
+        const hidden = resolveBlockScopes(unit.declarations, [], `${callee.name}::`).map(hiddenNameDiagnostic);
+        diagnostics.push(...hidden.map((diagnostic) => ({ ...diagnostic, message: `Callee '${callee.name}': ${diagnostic.message}` })));
         calleeTranslationUnits.push({ contractName: callee.name, declarations: unit.declarations });
         for (const declaration of unit.declarations) {
             if (declaration.kind !== AstKind.STRUCT) {

@@ -221,6 +221,8 @@ export function structsVisibleIn(programAnalysis: ProgramAnalysis, declaration: 
 }
 
 export function structByName(programAnalysis: ProgramAnalysis, name: string, templateBindings: TemplateBindings): StructDecl | undefined {
+    // a name with a path from the file's scope is the key of one declaration: its tail may be a struct of the contract.
+    if (name.startsWith("::")) return programAnalysis.globalStructs.get(name);
     // `nested` is the contract's flat bare-name table — right for a name written in contract code, wrong
     // inside a struct whose own scope chain is known, where that chain answers instead.
     const contractNested = templateBindings.scopeIsKnown ? templateBindings.scopeStructs : programAnalysis.nested;

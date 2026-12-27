@@ -40,6 +40,7 @@ export type Expression =
           kind: AstKind.IDENTIFIER;
           name: string;
           namesParameter?: boolean; // only an instance of a template gives it a value: a parameter, or a member of a template with specializations
+          fileScoped?: boolean; // written after a leading `::`
           span: Span;
       }
     | {

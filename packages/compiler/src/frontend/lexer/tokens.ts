@@ -8,4 +8,5 @@ export interface Token {
     kind: TokenKind;
     text: string;
     span: Span;
+    fileScoped?: boolean; // a name written after a leading `::`
 }

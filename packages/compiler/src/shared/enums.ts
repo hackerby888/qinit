@@ -458,6 +458,7 @@ export enum UnsupportedFeature {
     AUTO_DEDUCTION = "auto_deduction",
     OVERLOAD_CHOICE = "overload_choice",
     SHARED_STRUCT_NAME = "shared_struct_name",
+    HIDDEN_FILE_NAME = "hidden_file_name",
 }
 
 export enum QpiHeaderSignaturePart {
