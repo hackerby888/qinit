@@ -92,7 +92,9 @@ const Fmt = ({ k, ex, note }: { k: string; ex: string; note?: string }) => (
     </Text>
 );
 
-const CONTRACT = [
+export const CONTRACT = [
+    "using namespace QPI;",
+    " ",
     "struct CONTRACT_STATE_TYPE : public ContractBase {",
     "  struct StateData { uint64 supply; HashMap<id, uint64, 1024> bal; };",
     " ",
@@ -106,7 +108,7 @@ const CONTRACT = [
     "  }",
     " ",
     "  PUBLIC_FUNCTION(BalanceOf) {",
-    "    output.amount = state.get().bal.get(input.who);",
+    "    state.get().bal.get(input.who, output.amount);",
     "  }",
     " ",
     "  REGISTER_USER_FUNCTIONS_AND_PROCEDURES() {",
