@@ -1,24 +1,25 @@
 import { LiteRpc, debug } from "@qinit/core";
 import { decodeAbi, jsonToInputFormat } from "@qinit/proto";
-import { AbiTypeKind, type ContractEntry, type ContractIdl } from "@qinit/proto/contract-idl";
+import { AbiTypeKind, type ContractEntry, type ContractIdl, type ContractIdlFile } from "@qinit/proto/contract-idl";
 import { extractIdl } from "@qinit/build";
 import { loadConfiguredQpiHeader } from "../config";
 import { contractIdlForSlot, loadContractIdlFile } from "./idl-file";
-import { loadContracts, mergeContracts, siblingCalleeSources } from "./registry";
+import { loadContracts, mergeContracts, siblingCalleeSources, type ContractSets } from "./registry";
 import { abiValueText } from "../trace/state-format";
 
-export type ContractIdls = Map<number, ContractIdl>;
+// all a reader needs of the table is one slot's idl; a Map fits, so an empty start or a test passes one.
+export interface ContractIdls {
+    get(slot: number): ContractIdl | undefined;
+}
 
-// Every contract slot the node knows, mapped to its IDL, so a caller holding only an inputType can name and decode it. A slot that will not parse is dropped.
+// Every contract slot the node knows, mapped to its IDL, so a caller holding only an inputType can name and decode it.
 export async function loadContractIdls(rpc: LiteRpc): Promise<ContractIdls> {
     const sets = await loadContracts(rpc);
     if (sets.nodeError) {
         debug("loadContractIdls: node registry unavailable, deployed slots will decode by number", sets.nodeError);
     }
-    const catalog = new Map(sets.system.map((contract) => [contract.index, contract]));
-    const idls: ContractIdls = new Map();
 
-    let idlFile;
+    let idlFile: ContractIdlFile | undefined;
     try {
         idlFile = loadContractIdlFile();
     } catch (error) {
@@ -32,40 +33,54 @@ export async function loadContractIdls(rpc: LiteRpc): Promise<ContractIdls> {
         debug("loadContractIdls: no core checkout for the qpi header", error);
     }
 
+    return lazyContractIdls(sets, idlFile, qpiHeader);
+}
+
+// Building an idl parses a header, up to 0.4 s for a system contract, so a slot's is built when first asked for and kept. A slot that will not parse answers undefined.
+export function lazyContractIdls(sets: ContractSets, idlFile?: ContractIdlFile, qpiHeader?: string): ContractIdls {
+    const catalog = new Map(sets.system.map((contract) => [contract.index, contract]));
     const deployed = mergeContracts(sets).all;
-    for (const contract of deployed) {
+    const built = new Map<number, ContractIdl | undefined>();
+
+    const build = (slot: number): ContractIdl | undefined => {
+        const contract = deployed.find((candidate) => candidate.index === slot);
+        if (!contract) {
+            return undefined;
+        }
+
         const local = idlFile && contractIdlForSlot(idlFile, contract.index, contract.codeHash);
         if (local) {
-            idls.set(contract.index, local);
-            continue;
-        }
-
-        // The catalog already parsed every built-in; reuse that whenever the deployed source is the same one.
-        const builtin = catalog.get(contract.index);
-        if (builtin && builtin.source === contract.source) {
-            idls.set(contract.index, builtin.idl);
-            continue;
-        }
-
-        if (!contract.source) {
-            continue;
+            return local;
         }
 
         try {
-            idls.set(
-                contract.index,
-                extractIdl(contract.source, contract.name, {
-                    slot: contract.index,
-                    qpiHeader,
-                    calleeSources: siblingCalleeSources(deployed, contract.index),
-                }),
-            );
+            // The catalog builds a built-in's idl itself; reuse that whenever the deployed source is the same one.
+            const builtin = catalog.get(contract.index);
+            if (builtin && builtin.source === contract.source) {
+                return builtin.idl;
+            }
+            if (!contract.source) {
+                return undefined;
+            }
+            return extractIdl(contract.source, contract.name, {
+                slot: contract.index,
+                qpiHeader,
+                calleeSources: siblingCalleeSources(deployed, contract.index, qpiHeader),
+            });
         } catch (error) {
             debug(`loadContractIdls: slot ${contract.index} did not parse`, error);
+            return undefined;
         }
-    }
+    };
 
-    return idls;
+    return {
+        get(slot) {
+            if (!built.has(slot)) {
+                built.set(slot, build(slot));
+            }
+            return built.get(slot);
+        },
+    };
 }
 
 // The entry a transaction's inputType names. Procedures only — a transaction cannot invoke a function.

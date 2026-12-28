@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { extractIdl } from "@qinit/build";
 import { encodeInputFormat } from "@qinit/proto";
-import { decodeTxInput, entryFor } from "../../src/contracts/idl-lookup";
+import { decodeTxInput, entryFor, lazyContractIdls } from "../../src/contracts/idl-lookup";
 import { inputTypeLabel } from "../../src/commands/deploy-interact/explorer/chrome";
 
 const SOURCE = `
@@ -97,4 +97,34 @@ test("an entry with no input has nothing to show", async () => {
 
     expect(decoded.fields).toEqual([]);
     expect(decoded.inputFormat).toBeUndefined();
+});
+
+// the explorer, the debugger and a traced call hold one table of every contract's idl; building one parses a header, so the table may only build what is asked for.
+test("the idl table builds a slot's idl when it is asked for, once", () => {
+    const reads: string[] = [];
+    const system = (name: string, index: number, broken = false) => ({
+        index,
+        name,
+        stateType: name,
+        file: `${name}.h`,
+        source: `SOURCE_OF_${name}`,
+        get idl() {
+            reads.push(name);
+            if (broken) {
+                throw new Error(`${name} does not parse`);
+            }
+            return { name, functions: [], procedures: [{ name: "Go", inputType: 7 }] };
+        },
+    });
+    const idls = lazyContractIdls({ user: [], system: [system("QX", 1), system("QUTIL", 4), system("BROKEN", 9, true)] as any });
+
+    expect(reads).toEqual([]);
+    expect(idls.get(4)?.name).toBe("QUTIL");
+    expect(entryFor(4, 7, idls)?.name).toBe("Go");
+    expect(reads).toEqual(["QUTIL"]);
+
+    expect(idls.get(9)).toBeUndefined();
+    expect(idls.get(9)).toBeUndefined();
+    expect(idls.get(77)).toBeUndefined();
+    expect(reads).toEqual(["QUTIL", "BROKEN"]);
 });
