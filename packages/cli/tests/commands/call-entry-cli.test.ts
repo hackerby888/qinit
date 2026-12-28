@@ -44,7 +44,7 @@ async function boot(options: { fixture?: WasmFixtureName; idl?: boolean; env?: R
         rmSync(cwd, { recursive: true, force: true });
     };
 
-    return { run, stop, slot, cwd };
+    return { run, stop, slot, cwd, server };
 }
 
 // A typo in an entry name used to be blamed on a missing IDL, sending the developer to rebuild instead of fixing the name.
@@ -157,3 +157,44 @@ test("a notification is refused as a procedure, by name and by number", async ()
         stop();
     }
 }, 90_000);
+
+// a procedure's output exists only in its trace frame, so a refusal the contract reported there read as a plain "processed".
+test("a processed procedure shows what it returned without --trace, and none of the trace", async () => {
+    const { run, stop, slot, server } = await boot({ fixture: "ApiProbe" });
+    try {
+        const human = await run("--proc", String(slot), "Act", "--in", "0, 0, 0, 0", "--seed", SEED);
+        expect(human.code, human.stdout).toBe(0);
+        expect(human.stdout).toContain("processed");
+        expect(human.stdout).toMatch(/out\s+-1\n/);
+        expect(human.stdout).not.toContain("state");
+
+        const json = await run("--proc", String(slot), "Act", "--in", "0, 0, 0, 0", "--seed", SEED, "--json");
+        expect(json.code, json.stdout).toBe(0);
+        const envelope = JSON.parse(json.stdout.trim().split("\n").pop()!);
+        expect(envelope.out, json.stdout).toBe("-1");
+        expect(Object.keys(envelope)).not.toContain("state");
+        expect(Object.keys(envelope)).not.toContain("warnings");
+
+        // an empty output struct still has a byte on the wire, which is not something the procedure returned.
+        const counter = await boot();
+        try {
+            const empty = await counter.run("--proc", String(counter.slot), "Inc", "--seed", SEED, "--json");
+            expect(empty.code, empty.stdout).toBe(0);
+            expect(JSON.parse(empty.stdout.trim().split("\n").pop()!)).toMatchObject({ ok: true, out: null });
+        } finally {
+            counter.stop();
+        }
+
+        // tracing off leaves no frame: the call still passes, says nothing about a trace and does not switch tracing on.
+        await server.engine.setDebug(false);
+        const untraced = await run("--proc", String(slot), "Act", "--in", "0, 0, 0, 0", "--seed", SEED, "--json");
+        expect(untraced.code, untraced.stdout).toBe(0);
+        const untracedEnvelope = JSON.parse(untraced.stdout.trim().split("\n").pop()!);
+        expect(untracedEnvelope).toMatchObject({ ok: true, out: null });
+        expect(Object.keys(untracedEnvelope)).not.toContain("warnings");
+        expect((await server.engine.debugTrace(0, 1)).enabled).toBe(false);
+    } finally {
+        stop();
+    }
+}, 90_000);
+

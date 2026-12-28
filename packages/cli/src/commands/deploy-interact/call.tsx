@@ -417,16 +417,20 @@ function CallOneShot({
                     }
                 }
 
-                // --trace: enable capture and note the latest seq BEFORE dispatch. Entry seq is 1-based on both backends, so 0 means everything from here.
+                // note the latest seq BEFORE dispatch; only --trace switches capture on. Entry seq is 1-based on both backends, so 0 means everything from here.
                 let sinceSeq = 0;
+                // a procedure's output exists only in its frame, so a processed one is read back even without --trace.
+                let readOutput = false;
                 // Why the procedure was never submitted, worded for the trace note and remembered past dispatch so an empty trace can name the real reason.
                 let skipped: string | undefined;
                 const traceSrc = rc.source;
                 // the trace is labelled by the name the dev addressed, so a project copy of QX never reads as the native one; the IDL still finds the struct in the source
                 const traceName = rc.name;
-                if (wantTrace) {
+                if (wantTrace || mode === "proc") {
                     try {
-                        await rpc.setDebug(true);
+                        if (wantTrace) {
+                            await rpc.setDebug(true);
+                        }
                         // the limit keeps the newest frames, so one frame carries the newest seq.
                         sinceSeq = ((await rpc.debugTrace(0, 1)).entries ?? []).reduce((mx, en) => Math.max(mx, en.seq), 0);
                     } catch {}
@@ -590,6 +594,8 @@ function CallOneShot({
                         const ok = !r.ok ? false : r.confirmed && !r.included ? false : !ranNothing;
                         // Only a processed tx has a settled balance; a pre-inclusion read would be the silent-wrong value.
                         const info = detail === "processed" ? await contractInfo() : undefined;
+                        // a contract core runs natively leaves no frame to wait for.
+                        readOutput = detail === "processed" && listedByNode && !ranNothing;
                         setFacts({
                             contract: rc.name,
                             slot: idx,
@@ -621,19 +627,21 @@ function CallOneShot({
                     }
                 }
 
-                if (wantTrace) {
+                if (wantTrace || readOutput) {
                     let te: DebugEntry | undefined;
                     let polled: DebugEntry[] = [];
                     let tracing = false;
-                    for (let i = 0; i < 12 && !te && !skipped; i++) {
+                    for (let i = 0; i < (wantTrace ? 12 : 3) && !te && !skipped; i++) {
                         const answer = await rpc.debugTrace(sinceSeq, TRACE_POLL_LIMIT);
                         tracing = answer.enabled === true;
                         polled = answer.entries ?? [];
                         te = polled.filter((x) => x.index === idx && x.seq > sinceSeq && x.kind === (mode === "fn" ? 0 : 1) && x.entry === entry).pop();
+                        // tracing was switched off and nothing here switches it on: no frame is coming.
+                        if (!te && !tracing && !wantTrace) break;
                         if (!te) await sleep(700);
                     }
                     const descendants = te ? traceDescendants(te, polled, sinceSeq) : [];
-                    if (te?.children && traceChildren(te, polled, sinceSeq).length < te.children.length) {
+                    if (wantTrace && te?.children && traceChildren(te, polled, sinceSeq).length < te.children.length) {
                         addNote(`${te.children.length - traceChildren(te, polled, sinceSeq).length} callee frame(s) fell outside the polled trace window`);
                     }
                     // The header only matters for deriving an IDL from source and the build gave us one, so a core checkout must not fail a call that ran.
@@ -669,7 +677,7 @@ function CallOneShot({
                                 addNote(warning);
                             }
                         }
-                        if (callees.length) {
+                        if (wantTrace && callees.length) {
                             view.cheats = mergePrints([
                                 { contract: contractName, cheats: view.cheats },
                                 ...callees.map((callee) => ({ contract: callee.name, cheats: callee.view.cheats })),
@@ -678,16 +686,22 @@ function CallOneShot({
                                 addNote("(this node sends no print order — callee prints follow the caller's)");
                             }
                         }
-                        setTrace({
-                            e: te,
-                            name: traceName,
-                            entry: entryLabel(mode === "fn" ? 0 : 1, entry, entryIdl?.name),
-                            view,
-                            callees,
-                        });
-                    } else if (skipped) {
-                        addNote(`(no trace: the procedure never ran, because ${skipped})`);
-                    } else addNote(missingTraceNote(tracing, polled.length));
+                        if (wantTrace) {
+                            setTrace({
+                                e: te,
+                                name: traceName,
+                                entry: entryLabel(mode === "fn" ? 0 : 1, entry, entryIdl?.name),
+                                view,
+                                callees,
+                            });
+                        } else if (te.outHex && !(entryIdl?.output.kind === AbiTypeKind.STRUCT && entryIdl.output.fields.length === 0)) {
+                            // no --trace: only what the call returned, when it returns anything. Its state rows, logs and prints stay behind the flag.
+                            setFacts((known) => known && { ...known, out: view.outDecoded, outJson: view.outJson ?? view.outDecoded });
+                            setResult((shown) => shown && { ...shown, rows: [...(shown.rows ?? []), ["out", view.outDecoded]] });
+                        }
+                    } else if (wantTrace) {
+                        addNote(skipped ? `(no trace: the procedure never ran, because ${skipped})` : missingTraceNote(tracing, polled.length));
+                    }
                 }
 
                 // A halted node accepts a transaction and never runs it, so a broadcast that looks fine here is not. Reported last: the fault follows the call.
