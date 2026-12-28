@@ -4,7 +4,7 @@ import { Box, Text, useApp } from "ink";
 import { contractAddress } from "@qinit/proto";
 import { LiteRpc, bytesToIdentity } from "@qinit/core";
 import { loadConfig, projectContractName, projectContractPath, resolveCoreDir, resolveCompilerBackend, resolveRpc } from "../../config";
-import { STEPS, updateDeploymentSteps, type DeploymentEvent, type DeploymentNote, type DeploymentStepState } from "../../ops/deploy";
+import { STEPS, deploymentLog, updateDeploymentSteps, type DeploymentEvent, type DeploymentNote, type DeploymentStepState } from "../../ops/deploy";
 import { deployProjectContracts, type ProjectDeployResult } from "../../ops/project-deploy";
 import { Header, StepRow, type StepState, Panel, KV, TxHint, theme } from "../../ui";
 import { output, type CommandArguments } from "../../args";
@@ -12,6 +12,31 @@ import { parseCallees } from "../../contracts/callees";
 import { parseContractSlot } from "../../contracts/registry";
 import { parseInitialStates } from "../../contracts/state-stage";
 import { DeployLog } from "./deploy-log";
+
+// --json: the result panel as data. `warnings` are the notes the human view marks with ⚠, so a script hears what a person is warned about.
+export function deployJsonResult(name: string, result: ProjectDeployResult, address: string, balance: string | null, notes: readonly DeploymentNote[] = []) {
+    const warnings = deploymentLog(notes)
+        .lines.filter((line) => line.text.startsWith("⚠"))
+        .map((line) => line.text.replace(/^⚠\s*/, ""));
+
+    return {
+        ok: result.ok,
+        contract: name,
+        slot: result.slot ?? null,
+        address: address || null,
+        balance: balance ?? null,
+        tx: result.txId ?? null,
+        codeHash: result.hash ?? null,
+        dependencies: result.deployments.filter((deployment) => deployment.kind !== "main"),
+        remaining: result.remainingContracts ?? [],
+        // the same detail and note the human view prints, not just the bare reason code.
+        reason: result.ok ? null : (result.reason ?? null),
+        detail: result.ok ? null : (result.detail ?? null),
+        note: result.ok ? null : (result.note ?? null),
+        error: result.ok ? null : (result.error ?? result.detail ?? result.reason ?? null),
+        ...(warnings.length ? { warnings } : {}),
+    };
+}
 
 export function Deploy({ commandArgs }: { commandArgs: CommandArguments }) {
     const dynCallees = parseCallees(commandArgs.getAll("callee"));
@@ -83,25 +108,7 @@ export function Deploy({ commandArgs }: { commandArgs: CommandArguments }) {
     }, []);
     useEffect(() => {
         if (result) {
-            if (output.json)
-                process.stdout.write(
-                    JSON.stringify({
-                        ok: result.ok,
-                        contract: name,
-                        slot: result.slot ?? null,
-                        address: addr || null,
-                        balance: bal ?? null,
-                        tx: result.txId ?? null,
-                        codeHash: result.hash ?? null,
-                        dependencies: result.deployments.filter((deployment) => deployment.kind !== "main"),
-                        remaining: result.remainingContracts ?? [],
-                        // the same detail and note the human view prints, not just the bare reason code.
-                        reason: result.ok ? null : (result.reason ?? null),
-                        detail: result.ok ? null : (result.detail ?? null),
-                        note: result.ok ? null : (result.note ?? null),
-                        error: result.ok ? null : (result.error ?? result.detail ?? result.reason ?? null),
-                    }) + "\n",
-                );
+            if (output.json) process.stdout.write(JSON.stringify(deployJsonResult(name, result, addr, bal, notes)) + "\n");
             process.exitCode = result.ok ? 0 : 1;
             const t = setTimeout(() => exit(), 60);
             return () => clearTimeout(t);

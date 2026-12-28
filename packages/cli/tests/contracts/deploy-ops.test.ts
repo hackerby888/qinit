@@ -1,11 +1,14 @@
 // Deploy failure classification must name the actual cause: these pin the loud messages so reporting a slot as empty when the registry was unreadable reds CI.
 import { test, expect, afterEach } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LITE_TX, UploadBegin } from "@qinit/proto";
+import { generateClient } from "@qinit/build";
+import { LiteRpc } from "@qinit/core";
 import { VirtualNode } from "@qinit/engine";
-import { loadWasmFixture as wasm, wasmFixtureManifest } from "../../../../test-utils/wasm-fixtures";
+import { EngineServer } from "@qinit/engine/server";
+import { loadWasmFixture as wasm, loadWasmFixtureIdl, wasmFixtureManifest } from "../../../../test-utils/wasm-fixtures";
 import { deployContract, tickFailureMessage, classifyConfirm, updateDeploymentSteps } from "../../src/ops/deploy";
 
 test("updateDeploymentSteps preserves detail and records elapsed time", () => {
@@ -514,4 +517,47 @@ test("deployContract: a state file the node cannot take fails loudly and is not 
         { offset: 0, total: 8 },
         { offset: 0, total: 0 },
     ]);
+}, 20000);
+
+// the simulator deploys over a direct route and used to return before the check the protocol path ends with.
+test("deployContract: a simulator deploy says when it left the generated client behind", async () => {
+    process.env.QINIT_NO_UPDATE = "1";
+    const project = mkdtempSync(join(tmpdir(), "qinit-dep-"));
+    dirs.push(project);
+    const slot = wasmFixtureManifest.Counter.slot;
+    const idl = await loadWasmFixtureIdl("Counter");
+    const contractPath = join(project, "Counter.h");
+    await Bun.write(contractPath, "struct Counter {};");
+    mkdirSync(join(project, "dist", "clients"), { recursive: true });
+    writeFileSync(join(project, "dist", "clients", "Counter.ts"), generateClient(idl, slot + 2));
+
+    const handle = await new EngineServer(await VirtualNode.create({ fees: "off", slotBase: slot })).start(0);
+    const notes: string[] = [];
+    // the client is looked up from the project root, which is where a deploy runs.
+    const previousDirectory = process.cwd();
+    process.chdir(project);
+    try {
+        const result = await deployContract(
+            {
+                contractPath,
+                name: "Counter",
+                core: project,
+                rpcBaseUrl: handle.rpcBaseUrl,
+                slotOverride: slot,
+                artifact: { wasm: await wasm("Counter"), idl },
+                backend: "simulator",
+                idlPath: join(project, "qinit.idl.json"),
+                rpc: new LiteRpc(handle.rpcBaseUrl),
+            },
+            (event) => {
+                if ("note" in event) notes.push(event.note);
+            },
+        );
+
+        expect(result.ok, JSON.stringify(result)).toBe(true);
+        expect(notes).toContain(`⚠ ${join("dist", "clients", "Counter.ts")} is out of date: it calls slot ${slot + 2}, this deploy is slot ${slot} — run \`qinit gen\``);
+    } finally {
+        process.chdir(previousDirectory);
+        handle.stop();
+    }
 }, 20000);

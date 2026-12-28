@@ -241,6 +241,14 @@ async function runDeployment(options: DeployOpts, rpc: LiteRpc, staging: Staging
         }
     };
 
+    // a generated client holds one deploy's slot and entry layouts, so every deploy that lands says when it left the file behind.
+    const reportStaleClient = () => {
+        const staleClient = build.idl ? staleClientNote(join(DEFAULT_CLIENTS_DIR, `${options.name}.ts`), build.idl, slot) : null;
+        if (staleClient) {
+            emit({ topic: "client", note: `⚠ ${staleClient}` });
+        }
+    };
+
     // A reused slot keeps its state bytes; a changed StateData that no runnable MIGRATE rewrites would read them at the wrong offsets, so the redeploy is refused.
     if (reused && build.idl && !options.allowStateCarryover && !options.initialStatePath) {
         const previous = await deployedStateIdl(rpc, slot, options.core, options.idlPath);
@@ -288,6 +296,7 @@ async function runDeployment(options: DeployOpts, rpc: LiteRpc, staging: Staging
             return { ok: false, slot, hash, error: direct.error };
         }
 
+        reportStaleClient();
         return { ok: true, slot, reused, hash, armed: true, constructed: direct.constructed ?? true, idl: build.idl };
     }
 
@@ -496,10 +505,7 @@ async function runDeployment(options: DeployOpts, rpc: LiteRpc, staging: Staging
         }
 
         saveIdl();
-        const staleClient = build.idl ? staleClientNote(join(DEFAULT_CLIENTS_DIR, `${options.name}.ts`), build.idl, slot) : null;
-        if (staleClient) {
-            emit({ topic: "client", note: staleClient });
-        }
+        reportStaleClient();
         if (constructed) {
             emit({
                 step: "confirm",

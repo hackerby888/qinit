@@ -8,6 +8,7 @@ import { integrateJsonResult } from "../../src/commands/develop/integrate";
 import { backendPickerJsonResult } from "../../src/commands/misc/backend-picker";
 import { seedJsonResult } from "../../src/commands/deploy-interact/seed";
 import { systemJsonResult } from "../../src/commands/deploy-interact/system";
+import { deployJsonResult } from "../../src/commands/deploy-interact/deploy";
 
 test("every command that renders a document advertises --json in its metadata", () => {
     for (const command of ["seed", "runtime", "compiler", "system", "gen", "doctor", "clean", "integrate", "oracle"] as const) {
@@ -108,4 +109,22 @@ test("system ls carries the catalog rows as data next to the rendered lines", ()
     expect(result.catalog).toEqual([{ index: 1, name: "QX", state: "live" }]);
     expect(result.selected).toEqual(["QX"]);
     expect(result.lines[0]).toEqual({ text: " 1  QX           live", ok: true });
+});
+
+// a deploy that lands used to drop every note, so a script never heard that its generated client was left behind.
+test("deploy carries the warnings of a successful deploy, and no key without one", () => {
+    const result = { ok: true, slot: 29, hash: "ab", deployments: [] };
+    const stale = "dist/clients/Counter.ts is out of date: it calls slot 30, this deploy is slot 29 — run `qinit gen`";
+    const notes = [
+        { topic: "client", note: `⚠ ${stale}` },
+        // what the deploy did is not a warning.
+        { topic: "signer", note: "node funded seed" },
+        { note: "", contract: { name: "Counter", slot: 29, kind: "main" as const, status: "deployed", tone: "ok" as const } },
+        { note: "ERROR: boom" },
+    ];
+
+    const document = deployJsonResult("Counter", result, "ADDRESS", "0", notes);
+    expect(document).toMatchObject({ ok: true, contract: "Counter", slot: 29, address: "ADDRESS", balance: "0", codeHash: "ab", error: null });
+    expect(document.warnings).toEqual([stale]);
+    expect("warnings" in deployJsonResult("Counter", result, "ADDRESS", "0", [{ topic: "signer", note: "node funded seed" }])).toBe(false);
 });
