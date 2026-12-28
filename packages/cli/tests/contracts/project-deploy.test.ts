@@ -188,3 +188,56 @@ test.skipIf(!haveCore || !canListen)(
     },
     120_000,
 );
+
+// a second project that calls the same Counter met a refusal whose two ways out both act on Main.
+test.skipIf(!haveCore || !canListen)(
+    "a callee another project deployed is reused when its code is the same, and refused with its own way out when it differs",
+    async () => {
+        const root = mkdtempSync(join(tmpdir(), "qinit-foreign-callee-"));
+        const node = await new EngineServer().start(0);
+        const fixture = (name: string) => resolve(import.meta.dir, "../../../../fixtures", name);
+        const project = (name: string, main: string, editCounter?: (source: string) => string) => {
+            const projectRoot = join(root, name);
+            mkdirSync(join(projectRoot, "contracts"), { recursive: true });
+            const counterPath = join(projectRoot, "contracts", "Counter.h");
+            writeFileSync(counterPath, (editCounter ?? ((source) => source))(readFileSync(fixture("Counter.h"), "utf8")));
+            if (main !== "Counter") {
+                copyFileSync(fixture(`${main}.h`), join(projectRoot, "contracts", `${main}.h`));
+            }
+            return deployProjectContracts(
+                {
+                    projectRoot,
+                    contractPath: join(projectRoot, "contracts", `${main}.h`),
+                    name: main,
+                    core: core!,
+                    rpcBaseUrl: node.rpcBaseUrl,
+                    outDir: join(projectRoot, "dist"),
+                    compiler: "typescript",
+                },
+                () => {},
+            );
+        };
+
+        try {
+            const owner = await project("owner", "Counter");
+            expect(owner.error).toBeUndefined();
+
+            const otherCode = await project("other", "Proxy", (source) => source.replace("+= 1", "+= 2"));
+            expect(otherCode.ok).toBe(false);
+            expect(otherCode.deployments).toEqual([]);
+            expect(otherCode.error).toContain(`slot ${owner.slot} already runs a 'Counter' this project never deployed`);
+            expect(otherCode.error).toContain(`\`qinit deploy --callee Counter=contracts/Counter.h@${owner.slot}\``);
+
+            const sameCode = await project("same", "Proxy");
+            expect(sameCode.error).toBeUndefined();
+            expect(sameCode.deployments.map(({ name, slot, action }) => ({ name, slot, action }))).toEqual([
+                { name: "Counter", slot: owner.slot!, action: "skipped" },
+                { name: "Proxy", slot: owner.slot! + 1, action: "deployed" },
+            ]);
+        } finally {
+            node.stop();
+            rmSync(root, { recursive: true, force: true });
+        }
+    },
+    120_000,
+);

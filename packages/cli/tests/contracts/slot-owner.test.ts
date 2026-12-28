@@ -25,3 +25,13 @@ test("a reused slot without a local record is refused, naming the owner problem 
 test("a fresh slot has no owner to check", () => {
     expect(foreignSlotRejection([], emptyContractIdlFile(), "qinit.idl.json")).toBeNull();
 });
+
+// renaming contractName renames Main and --slot moves Main, so a callee is told the flag that does take its slot.
+test("a callee's refusal names the --callee flag and the clean chain, not Main's ways out", () => {
+    const rejection = foreignSlotRejection([{ name: "Counter", slot: 32, calleeSource: "contracts/Counter.h" }], emptyContractIdlFile(), "qinit.idl.json");
+
+    expect(rejection).toContain("slot 32 already runs a 'Counter' this project never deployed (no entry in qinit.idl.json)");
+    expect(rejection).toContain("`qinit deploy --callee Counter=contracts/Counter.h@32`");
+    expect(rejection).toContain("`qinit node run --restart`");
+    expect(rejection).not.toContain("contractName");
+});

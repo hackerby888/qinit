@@ -115,9 +115,12 @@ export async function deployProjectContracts(
     }
     // a slot matched by name alone must be one this project deployed; an explicitly requested slot is the dev's say-so
     const requestedSlots = new Set(graph.filter((node) => node.kind === "custom" && node.slot !== undefined).map((node) => node.stateType));
+    const reusedByName = plan.filter((contract) => contract.kind === "custom" && contract.alreadyDeployed && !requestedSlots.has(contract.stateType));
+    const idlFile = loadContractIdlFile(resolve(options.projectRoot, DEFAULT_IDL_PATH));
+    // a callee waits for its build: the same code is the same contract, whoever deployed it.
     const foreign = foreignSlotRejection(
-        plan.filter((contract) => contract.kind === "custom" && contract.alreadyDeployed && !requestedSlots.has(contract.stateType)),
-        loadContractIdlFile(resolve(options.projectRoot, DEFAULT_IDL_PATH)),
+        reusedByName.filter((contract) => contract.stateType === main.stateType),
+        idlFile,
         DEFAULT_IDL_PATH,
     );
     if (foreign) {
@@ -249,6 +252,29 @@ export async function deployProjectContracts(
         state: "ok",
         detail: `${projectBuild.contracts.length} custom` + (systems.length ? ` · ${systems.length} system` : ""),
     });
+
+    const foreignCallee = foreignSlotRejection(
+        projectBuild.contracts
+            .filter((built) => built.contract.stateType !== main.stateType && reusedByName.some((contract) => contract.stateType === built.contract.stateType))
+            .filter((built) => normalizedHash(deployedAt(registryContracts, built.contract.slot)?.codeHash) !== normalizedHash(built.hash))
+            .map((built) => ({
+                name: built.contract.name,
+                slot: built.contract.slot,
+                calleeSource: relative(resolve(options.projectRoot), built.contract.sourcePath).replaceAll("\\", "/"),
+            })),
+        idlFile,
+        DEFAULT_IDL_PATH,
+    );
+    if (foreignCallee) {
+        emit({ step: "slot", state: "fail", detail: "callee slot belongs to another project" });
+        return {
+            ok: false,
+            backend: identity.backend,
+            deployments: [],
+            remainingContracts: projectBuild.contracts.map((candidate) => candidate.contract.name),
+            error: foreignCallee,
+        };
+    }
 
     const deployments: ProjectDeploymentRecord[] = [];
 
