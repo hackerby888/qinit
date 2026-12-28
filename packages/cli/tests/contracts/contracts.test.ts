@@ -134,8 +134,29 @@ test("merging the catalog into a node's list reads no system idl", () => {
 
     expect(userCount).toBe(1);
     expect(all.map((contract) => contract.name)).toEqual(["MyToken", "QX", "QUTIL"]);
-    expect(siblingCalleeSources(all, 100).map((sibling) => sibling.slot)).toEqual([1, 4]);
+    expect(siblingCalleeSources(all, 100)).toEqual([]);
     expect(() => all[1].functions).toThrow("the idl of QX was read");
+});
+
+// the analyzer parses every source it is handed, so only the contracts a source names, and the ones those name, may go in.
+test("siblingCalleeSources hands over the contracts a source names, followed through", () => {
+    const source = (name: string, field: string) => `struct ${name} : public ContractBase\n{\n    struct StateData\n    {\n        ${field}\n    };\n};\n`;
+    const { all } = mergeContracts(
+        sets({
+            user: [
+                user({ index: 100, name: "Alpha", source: source("Alpha", "Beta::Pair pair;") }),
+                user({ index: 101, name: "Beta", source: source("Beta", "QUOTTERY::Bet bet;") }),
+                user({ index: 102, name: "Gamma", source: source("Gamma", "uint64 total;") }),
+            ] as any,
+            system: [sys({ index: 2, name: "QTRY", stateType: "QUOTTERY", source: source("QUOTTERY", "uint64 bets;") }), sys({ index: 1, source: source("QX", "uint64 fees;") })] as any,
+        }),
+    );
+    const named = (index: number) => siblingCalleeSources(all, index).map((sibling) => `${sibling.name}@${sibling.slot}`);
+
+    expect(named(100)).toEqual(["Beta@101", "QUOTTERY@2"]);
+    expect(named(101)).toEqual(["QUOTTERY@2"]);
+    expect(named(102)).toEqual([]);
+    expect(named(999)).toEqual([]);
 });
 
 test("a registry the node never answered is reported as unknown, not as empty", () => {

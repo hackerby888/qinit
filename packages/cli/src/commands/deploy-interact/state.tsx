@@ -183,12 +183,13 @@ export function State({ commandArgs }: { commandArgs: CommandArguments }) {
                 const address = await bytesToIdentity(contractAddress(c.index));
                 setMeta({ address, balance: (await rpc.balance(address)).balance });
             } catch {}
+            const qpiHeader = loadConfiguredQpiHeader();
             const state = await readState(
                 rpc,
                 c.index,
                 c.source,
                 c.name || "Contract",
-                loadConfiguredQpiHeader(),
+                qpiHeader,
                 (field, completedBytes, totalBytes) => {
                     const percent = totalBytes ? Math.floor((completedBytes * 100) / totalBytes) : 100;
                     setProgress(`reading ${field} · ${percent}%`);
@@ -197,7 +198,7 @@ export function State({ commandArgs }: { commandArgs: CommandArguments }) {
                     collapseContainersAtBytes: LARGE_STATE_CONTAINER_BYTES,
                     containerIndexes,
                     loadAllContainers: o.all,
-                    calleeSources: siblingCalleeSources(siblings, c.index),
+                    calleeSources: siblingCalleeSources(siblings, c.index, qpiHeader),
                 },
             );
             setCurrentState(state);

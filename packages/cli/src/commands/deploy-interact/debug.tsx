@@ -382,7 +382,7 @@ export function Debug({ commandArgs }: { commandArgs: CommandArguments }) {
                                 entry={entryLabel(cur.kind, cur.entry, idls.get(cur.index))}
                                 source={reg.current.find((c) => c.index === cur.index)?.source}
                                 contractIdl={idls.get(cur.index)}
-                                calleeSources={siblingCalleeSources(reg.current, cur.index)}
+                                calleeSources={() => siblingCalleeSources(reg.current, cur.index, qpiHeader)}
                                 qpiHeader={qpiHeader}
                                 showInternals={showInternals}
                                 width={detailWidth}
@@ -415,7 +415,8 @@ function Detail({
     entry: string;
     source?: string;
     contractIdl?: ContractIdl;
-    calleeSources?: readonly CalleeSource[];
+    // asked for when a frame is decoded, not on every redraw: finding them parses the frame's source.
+    calleeSources: () => readonly CalleeSource[];
     qpiHeader?: string;
     showInternals: boolean;
     width: number;
@@ -425,7 +426,7 @@ function Detail({
     const [stateOffset, setStateOffset] = useState(0);
     useEffect(() => {
         let alive = true;
-        describeTrace(e, qpiHeader ? source : undefined, name, qpiHeader, contractIdl, calleeSources)
+        describeTrace(e, qpiHeader ? source : undefined, name, qpiHeader, contractIdl, calleeSources())
             .then((view) => {
                 if (alive) setV(view);
             })

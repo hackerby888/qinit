@@ -1,5 +1,5 @@
 import { LiteRpc, debug, type DynamicContractRegistryEntry } from "@qinit/core";
-import { systemContracts, type CalleeSource, type SystemContract } from "@qinit/build";
+import { scanCallees, systemContracts, type CalleeSource, type SystemContract } from "@qinit/build";
 import { declaredStateType } from "@qinit/compiler/analyzer";
 import { MAX_NUMBER_OF_CONTRACTS } from "@qinit/proto";
 import type { ContractEntry, ContractIdl } from "@qinit/proto/contract-idl";
@@ -93,7 +93,10 @@ export function missingContractMessage(sets: ContractSets, target?: string): str
         : "no contracts — deploy one, or `qinit system add <name>` to load a system contract on the simulator";
 }
 
-export function systemAsDyn(contract: SystemContract): DynamicContractRegistryEntry {
+// a catalog entry knows its struct name; one from a node has to be read out of its source.
+export type RegistryContract = DynamicContractRegistryEntry & { stateType?: string };
+
+export function systemAsDyn(contract: SystemContract): RegistryContract {
     const entries = (items: ContractEntry[]) =>
         items.map((entry) => ({
             inputType: entry.inputType,
@@ -116,12 +119,13 @@ export function systemAsDyn(contract: SystemContract): DynamicContractRegistryEn
             return entries(contract.idl.procedures);
         },
         source: contract.source,
+        stateType: contract.stateType,
     };
 }
 
 // A deployed system contract sits in both the node's dyn registry and the catalog under one slot, so merge on index and take source from the catalog.
 export function mergeContracts(sets: ContractSets): {
-    all: DynamicContractRegistryEntry[];
+    all: RegistryContract[];
     userCount: number;
 } {
     const catalog = new Map(sets.system.map((contract) => [contract.index, contract]));
@@ -132,23 +136,48 @@ export function mergeContracts(sets: ContractSets): {
     return { all: [...user, ...system], userCount: user.length };
 }
 
-// Every other contract the node holds, as analyzer callee sources: a state field may use a sibling's type, and only an IDL built with it decodes correctly.
-export function siblingCalleeSources(contracts: readonly DynamicContractRegistryEntry[], index: number): CalleeSource[] {
-    const siblings: CalleeSource[] = [];
+// The other contracts a source names, and the ones those name, as analyzer callee sources: a state field may use a sibling's type, and only an IDL built with it decodes correctly.
+// The analyzer parses every source it is handed, so only the named ones go in; `scanCallees` is the rule the build picks callee headers by.
+export function siblingCalleeSources(contracts: readonly RegistryContract[], index: number, qpiHeader?: string): CalleeSource[] {
+    const target = contracts.find((contract) => contract.index === index);
+    const others: CalleeSource[] = [];
+    const byName = new Map<string, CalleeSource>();
 
     for (const contract of contracts) {
         if (contract.index === index || !contract.source) {
             continue;
         }
         // the analyzer keys a callee by its struct, which a deploy name need not match
-        siblings.push({
-            name: (declaredStateType(contract.source) ?? contract.name) || String(contract.index),
-            source: contract.source,
-            slot: contract.index,
-        });
+        const callee = { name: (contract.stateType ?? declaredStateType(contract.source) ?? contract.name) || String(contract.index), source: contract.source, slot: contract.index };
+        others.push(callee);
+        byName.set(callee.name, callee);
+        if (contract.name && !byName.has(contract.name)) {
+            byName.set(contract.name, callee);
+        }
+    }
+    if (!target?.source || others.length === 0) {
+        return [];
     }
 
-    return siblings;
+    const named = new Set<CalleeSource>();
+    const visit = (source: string, self?: string): void => {
+        for (const name of scanCallees(source, { contractName: self, qpiHeader }, byName.keys())) {
+            const callee = byName.get(name);
+            if (callee && !named.has(callee)) {
+                named.add(callee);
+                visit(callee.source, callee.name);
+            }
+        }
+    };
+    try {
+        visit(target.source);
+    } catch (error) {
+        // a source that cannot be scanned cannot be narrowed: every other contract goes in, as before the narrowing.
+        debug("siblingCalleeSources: source did not scan", error);
+        return others;
+    }
+
+    return others.filter((callee) => named.has(callee));
 }
 
 export type ResolvedContract = {

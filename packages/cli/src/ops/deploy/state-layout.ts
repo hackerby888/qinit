@@ -27,10 +27,11 @@ export async function deployedStateIdl(rpc: LiteRpc, slot: number, corePath: str
         return undefined;
     }
     try {
+        const qpiHeader = loadQpiHeader(corePath);
         return extractIdl(occupant.source, occupant.name || String(slot), {
             slot,
-            qpiHeader: loadQpiHeader(corePath),
-            calleeSources: siblingCalleeSources(contracts, slot),
+            qpiHeader,
+            calleeSources: siblingCalleeSources(contracts, slot, qpiHeader),
         });
     } catch {
         return undefined;

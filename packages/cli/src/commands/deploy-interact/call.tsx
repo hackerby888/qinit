@@ -17,7 +17,7 @@ import {
 } from "@qinit/proto";
 import { AbiTypeKind, formatAbiType, type ContractEntry, type ContractIdl } from "@qinit/proto/contract-idl";
 import { hostCallError, traceChildren, traceDescendants } from "@qinit/proto";
-import { extractIdl } from "@qinit/build";
+import { extractIdl, type CalleeSource } from "@qinit/build";
 import { describeTrace, mergePrints, type DecodedTrace } from "../../trace/format";
 import { valueText, abiValueText, bigintText } from "../../trace/state-format";
 import { entryLabel } from "../../trace/entry-label";
@@ -322,8 +322,9 @@ function CallOneShot({
                 if (!rc) throw new Error(missingContractMessage(sets, contract));
                 if (rc.loaded === false) throw new Error(notLoadedMessage(rc.name, projectCopiesOf(sets, rc.stateType ?? rc.name)));
                 const idx = rc.index;
-                // The other deployed contracts' declarations: a state field may use a type a callee declares.
-                const calleeSources = siblingCalleeSources(mergeContracts(sets).all, idx);
+                // The declarations of the contracts this one names: a state field may use a type a callee declares. Asked for only by a source parse or a trace.
+                let siblings: CalleeSource[] | undefined;
+                const calleeSources = (qpiHeader?: string) => (siblings ??= siblingCalleeSources(mergeContracts(sets).all, idx, qpiHeader));
                 // entry: a fn/proc name or inputType number. The build artifact's IDL wins; a shipped system IDL only names entries when there is none.
                 const localContractIdl = contractIdlForSlot(idlFile, idx, rc.codeHash);
                 let contractIdl: ContractIdl | undefined = localContractIdl ?? rc.idl;
@@ -331,11 +332,12 @@ function CallOneShot({
                 if ((!entries || entries.length === 0) && rc.source) {
                     // Without a core checkout there is no header to derive names from, which leaves numeric entries usable.
                     try {
+                        const qpiHeader = loadConfiguredQpiHeader();
                         contractIdl = extractIdl(rc.source, rc.name, {
                             slot: idx,
-                            qpiHeader: loadConfiguredQpiHeader(),
+                            qpiHeader,
                             stateType: rc.stateType,
-                            calleeSources,
+                            calleeSources: calleeSources(qpiHeader),
                         });
                         entries = mode === "fn" ? contractIdl.functions : contractIdl.procedures;
                     } catch {
@@ -662,7 +664,7 @@ function CallOneShot({
                                       }
                                       return hexToBytes(answer.hex);
                                   };
-                        const view = await describeTrace(te, traceHeader ? traceSrc : undefined, traceName, traceHeader, contractIdl, calleeSources, readKey);
+                        const view = await describeTrace(te, traceHeader ? traceSrc : undefined, traceName, traceHeader, contractIdl, calleeSources(traceHeader), readKey);
                         const callees = descendants.length
                             ? (
                                   await calleeFrames(
