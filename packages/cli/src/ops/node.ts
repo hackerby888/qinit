@@ -530,8 +530,12 @@ export async function nodeStatus(rpcBaseUrl: string): Promise<NodeStatus> {
     const rpc = new LiteRpc(rpcBaseUrl);
     try {
         const firstTickInfo = await rpc.tickInfo();
-        await sleep(1200);
-        const secondTickInfo = await rpc.tickInfo();
+        // a ticking node shows it within a tick, so the wait ends at the first change; only a stopped one takes the whole window.
+        let secondTickInfo = firstTickInfo;
+        for (let waited = 0; waited < 1200 && secondTickInfo.tick <= firstTickInfo.tick; waited += 100) {
+            await sleep(100);
+            secondTickInfo = await rpc.tickInfo();
+        }
         const firstTick = firstTickInfo.tick;
         const secondTick = secondTickInfo.tick;
         const registry = await rpc.dynRegistry().catch(() => ({ contracts: [], slotBase: 0, slotCount: 0 }));
