@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { EngineServer } from "@qinit/engine/server";
-import { LiteRpc } from "@qinit/core";
+import { LiteRpc, WASM_ABI_VERSION } from "@qinit/core";
 import { callFunction, invokeProcedure, TX_TICK_OFFSET } from "@qinit/proto";
 import { deployProjectContracts } from "../../src/ops/project-deploy";
 import { deploymentLog, type DeploymentNote } from "../../src/ops/deploy";
@@ -241,3 +241,41 @@ test.skipIf(!haveCore || !canListen)(
     },
     120_000,
 );
+
+// a node started before an update used to be found out by a link error, or by a refusal after the whole upload.
+test.skipIf(!haveCore || !canListen)("a node that speaks another wasm ABI is named before anything is built, an older simulator in the error it causes", async () => {
+    const projectRoot = mkdtempSync(join(tmpdir(), "qinit-node-abi-"));
+    const contractPath = join(projectRoot, "contracts", "Counter.h");
+    mkdirSync(join(projectRoot, "contracts"));
+    copyFileSync(resolve(import.meta.dir, "../../../../fixtures/Counter.h"), contractPath);
+    const node = await new EngineServer().start(0);
+    const rpc = Object.assign(new LiteRpc(node.rpcBaseUrl), { whoami: async () => ({ backend: "simulator" as const, abi: WASM_ABI_VERSION - 1 }) });
+
+    try {
+        const deploy = deployProjectContracts(
+            { projectRoot, contractPath, name: "Counter", core: core!, rpcBaseUrl: node.rpcBaseUrl, outDir: join(projectRoot, "dist"), compiler: "typescript", rpc },
+            () => {},
+        );
+
+        await expect(deploy).rejects.toThrow(`the running simulator speaks wasm ABI ${WASM_ABI_VERSION - 1}, this qinit builds ABI ${WASM_ABI_VERSION}`);
+        expect(existsSync(join(projectRoot, "dist"))).toBe(false);
+
+        // a simulator too old to report its ABI is deployed to, and a failure there carries the restart advice in the error itself.
+        const silent = Object.assign(new LiteRpc(node.rpcBaseUrl), {
+            whoami: async () => ({ backend: "simulator" as const }),
+            directDeploy: async () => {
+                throw new Error("direct-deploy failed: import function lhost:payDividend must be callable");
+            },
+        });
+        const failed = await deployProjectContracts(
+            { projectRoot, contractPath, name: "Counter", core: core!, rpcBaseUrl: node.rpcBaseUrl, outDir: join(projectRoot, "dist"), compiler: "typescript", rpc: silent },
+            () => {},
+        );
+        expect(failed.ok).toBe(false);
+        expect(failed.error).toContain("lhost:payDividend must be callable — the running simulator was started by an older qinit");
+        expect(failed.error).toContain("`qinit node run --restart`");
+    } finally {
+        node.stop();
+        rmSync(projectRoot, { recursive: true, force: true });
+    }
+}, 120_000);

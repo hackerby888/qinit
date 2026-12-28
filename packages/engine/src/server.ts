@@ -1,4 +1,4 @@
-import { LOOPBACK_HOST, initK12, type DirectDeploymentKind } from "@qinit/core";
+import { LOOPBACK_HOST, WASM_ABI_VERSION, initK12, type DirectDeploymentKind } from "@qinit/core";
 import { VirtualNode } from "./transport";
 import { PeerServer } from "./peer-server";
 import { EngineFaultedError } from "./qubic-simulator";
@@ -65,7 +65,7 @@ export class EngineServer {
         }
 
         if (path === "/live/v1/whoami") {
-            return json({ backend: "simulator" });
+            return json({ backend: "simulator", abi: WASM_ABI_VERSION });
         }
 
         if (path === "/live/v1/dev/fault") {

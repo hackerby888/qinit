@@ -101,7 +101,10 @@ export function classifyConfirm(state: { present: boolean; regOk: boolean; onNod
             note:
                 state.refusal.code === "incomplete"
                     ? "the node never received every chunk of the upload — run the deploy again"
-                    : `refusal ${state.refusal.code} is final for this upload; fix the cause and deploy again`,
+                    : state.refusal.code === "abi-mismatch"
+                      ? // a node too old to report its ABI up front is found out here.
+                        "the node speaks another wasm ABI than this qinit, so it was started by another version — restart it: `qinit node run --restart` (starts a fresh chain), or run `qinit update` if the node is the newer one"
+                      : `refusal ${state.refusal.code} is final for this upload; fix the cause and deploy again`,
         };
     }
 

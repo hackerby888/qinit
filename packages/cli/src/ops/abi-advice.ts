@@ -1,6 +1,6 @@
 // the CLI compiles, runs and stamps a deploy with its own wasm ABI, while a contract's imports follow the core headers. When the two
 // disagree, this says which side is the one to move.
-import { loadManifest, readCurrent, WASM_ABI_VERSION } from "@qinit/core";
+import { loadManifest, readCurrent, WASM_ABI_VERSION, type NodeBackendIdentity } from "@qinit/core";
 import { loadWasmAbiSource } from "@qinit/core/wasm/abi-node";
 import { cachedReleaseRef } from "./node";
 import { runSelfUpdate, runsFromSource } from "./update";
@@ -27,6 +27,7 @@ export interface AbiAdvice {
 
 const UPDATE_CLI = "qinit update";
 const UPDATE_HEADERS = "qinit setup --force";
+const RESTART_NODE = "`qinit node run --restart` (starts a fresh chain)";
 
 function sideToMove(input: AbiAdviceInput): AbiSide {
     if (input.cli === "latest" && input.headers === "latest") {
@@ -153,3 +154,22 @@ export async function checkHeadersAbi(coreDir: string, injected: Partial<AbiChec
 }
 
 export const abiAdviceText = (advice: AbiAdvice): string => `${advice.detail}. Fix: ${advice.fix}`;
+
+// a node keeps the version it was started with, so an update leaves a running one behind. `blocking` is false when the node cannot say which ABI it speaks.
+export function nodeAbiAdvice(identity: NodeBackendIdentity, cliAbi: number = WASM_ABI_VERSION): { blocking: boolean; text: string } | null {
+    if (identity.abi === undefined) {
+        // a core node that old still names the ABI when it refuses the DEPLOY; a simulator that old fails at link time with no ABI in the message.
+        return identity.backend === "simulator"
+            ? { blocking: false, text: `the running simulator was started by an older qinit and does not report its wasm ABI; a deploy that fails on it needs a restart: ${RESTART_NODE}` }
+            : null;
+    }
+    if (identity.abi === cliAbi) {
+        return null;
+    }
+
+    const running = `the running ${identity.backend === "simulator" ? "simulator" : "node"} speaks wasm ABI ${identity.abi}, this qinit builds ABI ${cliAbi}`;
+    return {
+        blocking: true,
+        text: identity.abi < cliAbi ? `${running}: it was started before the update. Restart it: ${RESTART_NODE}` : `${running}: this qinit is behind it. Fix: ${UPDATE_CLI}`,
+    };
+}

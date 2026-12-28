@@ -1,6 +1,6 @@
 // which side to update on an ABI mismatch: every release-freshness pair in both ABI directions, then the lookup policy around it.
 import { describe, expect, test } from "bun:test";
-import { abiAdvice, checkHeadersAbi, type AbiAdviceInput, type AbiCheckDeps, type AbiSide, type Freshness } from "../../src/ops/abi-advice";
+import { abiAdvice, checkHeadersAbi, nodeAbiAdvice, type AbiAdviceInput, type AbiCheckDeps, type AbiSide, type Freshness } from "../../src/ops/abi-advice";
 
 const input = (cli: Freshness, headers: Freshness, headersAbi: number, extra: Partial<AbiAdviceInput> = {}): AbiAdviceInput => ({
     cliAbi: 7,
@@ -125,5 +125,37 @@ describe("checkHeadersAbi", () => {
         );
 
         expect(advice?.side).toBe("headers");
+    });
+});
+
+// an update leaves a running node on the version that started it, and the deploy used to find out by failing.
+describe("nodeAbiAdvice", () => {
+    test("a node on the CLI's ABI needs nothing", () => {
+        expect(nodeAbiAdvice({ backend: "core", abi: 9 }, 9)).toBeNull();
+        expect(nodeAbiAdvice({ backend: "simulator", abi: 9 }, 9)).toBeNull();
+    });
+
+    test("an older node stops the deploy and names the restart", () => {
+        const advice = nodeAbiAdvice({ backend: "core", abi: 8 }, 9);
+
+        expect(advice?.blocking).toBe(true);
+        expect(advice?.text).toBe("the running node speaks wasm ABI 8, this qinit builds ABI 9: it was started before the update. Restart it: `qinit node run --restart` (starts a fresh chain)");
+        expect(nodeAbiAdvice({ backend: "simulator", abi: 8 }, 9)?.text).toContain("the running simulator speaks wasm ABI 8");
+    });
+
+    test("a newer node sends the CLI to update, not the node to restart", () => {
+        const advice = nodeAbiAdvice({ backend: "core", abi: 10 }, 9);
+
+        expect(advice?.blocking).toBe(true);
+        expect(advice?.text).toContain("qinit update");
+        expect(advice?.text).not.toContain("--restart");
+    });
+
+    test("a node that reports no ABI is not refused: a simulator gets a note, a core node names it in its own refusal", () => {
+        const simulator = nodeAbiAdvice({ backend: "simulator" }, 9);
+
+        expect(simulator?.blocking).toBe(false);
+        expect(simulator?.text).toContain("qinit node run --restart");
+        expect(nodeAbiAdvice({ backend: "core" }, 9)).toBeNull();
     });
 });

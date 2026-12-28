@@ -8,7 +8,7 @@ import { stageContractState } from "../contracts/state-stage";
 import { systemWasm, writeSystemSource } from "../contracts/system-wasm";
 import { addSystemSelection } from "../contracts/system-selection";
 import { compileContracts, type BuiltContract, type SlottedContract } from "./project-build";
-import { abiAdviceText, checkHeadersAbi } from "./abi-advice";
+import { abiAdviceText, checkHeadersAbi, nodeAbiAdvice } from "./abi-advice";
 import { assignSlots } from "@qinit/build/contracts/project-slots";
 import { deployContract, type DeployResult } from "./deploy";
 import type { ContractStatus, DeploymentEvent } from "./deploy/steps";
@@ -153,6 +153,16 @@ export async function deployProjectContracts(
     if (abiMismatch) {
         throw new Error(abiAdviceText(abiMismatch));
     }
+    // a node started by another version would refuse only after the upload, and a simulator with a link error that names no ABI.
+    const nodeAbi = nodeAbiAdvice(identity);
+    if (nodeAbi?.blocking) {
+        throw new Error(nodeAbi.text);
+    }
+    if (nodeAbi) {
+        emit({ topic: "node", note: `⚠ ${nodeAbi.text}` });
+    }
+    // such a simulator fails the way a version mismatch does, so the advice goes into the error as well as above it.
+    const withNodeAdvice = (error: string | undefined) => (nodeAbi && error ? `${error} — ${nodeAbi.text}` : error);
 
     emit({ step: "build", state: "active", detail: "compiling project graph…" });
     const projectBuild = await compileContracts({
@@ -419,13 +429,14 @@ export async function deployProjectContracts(
                 deployments,
                 failedContract: built.contract.name,
                 remainingContracts: projectBuild.contracts.slice(builtIndex + 1).map((candidate) => candidate.contract.name),
-                error: String(error?.message ?? error),
+                error: withNodeAdvice(String(error?.message ?? error)),
             };
         }
         if (!result.ok) {
             report(built.contract, "deploy failed", "fail");
             return {
                 ...result,
+                error: withNodeAdvice(result.error),
                 backend: identity.backend,
                 deployments,
                 failedContract: built.contract.name,

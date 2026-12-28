@@ -57,6 +57,8 @@ test("classifyConfirm: registry-unreadable vs slot-empty vs wrong-code", () => {
     });
     expect(refused.reason).toBe("deploy-refused");
     expect(refused.detail).toBe("node refused deploy: unsupported Wasm ABI version 6; expected 7");
+    // a node too old to report its ABI up front: the refusal has to name the restart, not "fix the cause".
+    expect(refused.note).toContain("`qinit node run --restart`");
     expect(
         classifyConfirm({ present: false, regOk: true, onNode: "", want: "ab", refusal: { code: "incomplete", message: "upload incomplete (3/4 chunks)" } })
             .note,

@@ -23,6 +23,8 @@ export interface EngineFaultInfo {
 
 export interface NodeBackendIdentity {
     backend: "core" | "simulator";
+    // the wasm ABI the node runs; absent on a node from before it was reported.
+    abi?: number;
 }
 
 export type DirectDeploymentKind = "dynamic" | "system";

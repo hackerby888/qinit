@@ -22,6 +22,7 @@ import { loadConfig, resolveCompilerBackend, resolveFeeMode, resolveRuntime, res
 import { Header, Step, type StepState, Panel, KV, theme } from "../../ui";
 import { jsonEnvelope, output, type CommandArguments } from "../../args";
 import { prepareNodeRunCore } from "../../ops/node-core";
+import { nodeAbiAdvice } from "../../ops/abi-advice";
 import { portFromRpc } from "../../ops/serve";
 import { prepareNodeRunWasiSdk } from "../../ops/node-wasi";
 
@@ -149,14 +150,17 @@ export function NodeRun({ commandArgs }: { commandArgs: CommandArguments }) {
                 assertLoopbackRpc(rpcBaseUrl);
                 const st = await nodeStatus(rpcBaseUrl);
                 const requestedBackend = useSimulator ? "simulator" : "core";
-                const runningBackend = st.up && st.ticking ? (await new LiteRpc(rpcBaseUrl).whoami()).backend : undefined;
+                const running = st.up && st.ticking ? await new LiteRpc(rpcBaseUrl).whoami() : undefined;
+                const runningBackend = running?.backend;
                 let scratch = "",
                     ok: boolean,
                     tick: number;
                 if (st.up && st.ticking && runningBackend === requestedBackend && !commandArgs.has("restart")) {
                     ok = true;
                     tick = st.tick;
-                    set("run", "ok", `reused, ticking at ${tick}`);
+                    // a reused node is the version that started it, which an update since then left behind.
+                    const staleAbi = running ? nodeAbiAdvice(running) : null;
+                    set("run", "ok", `reused, ticking at ${tick}` + (staleAbi?.blocking ? ` — ⚠ ${staleAbi.text}` : ""));
                 } else {
                     const why = !st.up
                         ? "no node"

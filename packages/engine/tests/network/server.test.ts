@@ -6,7 +6,7 @@ import { initK12 } from "../../src/support/k12";
 import { VirtualNode } from "../../src/transport";
 import { LOG_SC_INITIALIZE } from "../../src/logging/qubic-log-store";
 import { EngineServer } from "../../src/server";
-import { deriveIdentity, LiteRpc, TESTNET_FUNDED_SEEDS } from "@qinit/core";
+import { deriveIdentity, LiteRpc, TESTNET_FUNDED_SEEDS, WASM_ABI_VERSION } from "@qinit/core";
 
 // The dynamic window comes from the live core headers, as a node's does; no test spells a dynamic slot number.
 const { slotBase, slotCount } = TEST_SLOT_LAYOUT;
@@ -88,10 +88,9 @@ test("/live/v1/whoami identifies the simulator", async () => {
         const response = await fetch(`${base}/live/v1/whoami`);
 
         expect(response.status).toBe(200);
-        expect(await response.json()).toEqual({ backend: "simulator" });
-        expect(await new LiteRpc(base).whoami()).toEqual({
-            backend: "simulator",
-        });
+        // the ABI lets a client from another version name the mismatch before it deploys.
+        expect(await response.json()).toEqual({ backend: "simulator", abi: WASM_ABI_VERSION });
+        expect(await new LiteRpc(base).whoami()).toEqual({ backend: "simulator", abi: WASM_ABI_VERSION });
     } finally {
         stop();
     }
