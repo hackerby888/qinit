@@ -7,7 +7,7 @@ import { compileContractWithTypeScript, DEFAULT_COMPILE_ARENA_SIZE_BYTES, Diagno
 import { VirtualNode } from "@qinit/engine";
 import { EngineServer } from "@qinit/engine/server";
 import { deployContract } from "@qinit/cli/ops/deploy";
-import { CUSTOM_MESSAGE_OP, encodeCustomMessageLog, QUBIC_LOG_TYPE } from "@qinit/proto";
+import { CUSTOM_MESSAGE_OP, encodeCustomMessageLog, QUBIC_LOG_TYPE, sendTransfer, TX_TICK_OFFSET } from "@qinit/proto";
 import { LOG_SC_INITIALIZE } from "@qinit/engine/logging/qubic-log-store";
 import { readTickLogs, type TickLogRecord } from "./peer-log-reader";
 
@@ -151,6 +151,58 @@ async function crossOneEpoch(name: string, base: string, rpc: LiteRpc, advanceTo
     return { offsets, firstTickLog };
 }
 
+const wait = (ms: number) => new Promise((resolveWait) => setTimeout(resolveWait, ms));
+
+// `qinit epoch advance` asks again when the node's 25 s ran out, and a request that lands after the switch began used to leave the forced
+// switch on: every tick of the new epoch came out empty, so every transaction was dropped.
+async function transfersSurviveAdvanceDuringSwitch(rpc: LiteRpc): Promise<void> {
+    const seed = (await rpc.fundedSeed()) ?? "a".repeat(55);
+    const before = await rpc.epochInfo();
+    const deadline = Date.now() + SWITCH_TIMEOUT_MS;
+    let advanced = await rpc.advanceToLast(TICKS_BEFORE_SWITCH);
+    while (advanced.reached < advanced.target) {
+        if (Date.now() > deadline) {
+            fail(`core stopped at tick ${advanced.reached}, short of ${advanced.target}`);
+        }
+        advanced = await rpc.advanceToLast(TICKS_BEFORE_SWITCH);
+    }
+
+    // the node marks the switch as begun, then moves to the tick END_EPOCH runs under, one past a full duration; the epoch number follows after it.
+    let switching = await rpc.epochInfo();
+    while (switching.epoch === before.epoch && switching.tick <= switching.initialTick + switching.duration) {
+        if (Date.now() > deadline) {
+            fail(`core never began to leave epoch ${before.epoch} (tick ${switching.tick}, last ${switching.epochLastTick})`);
+        }
+        await wait(20);
+        switching = await rpc.epochInfo();
+    }
+    if (switching.epoch !== before.epoch) {
+        fail(`core left epoch ${before.epoch} before a request could land in the switch`);
+    }
+    // gives up after 25 s on a switch that takes longer; the epoch is read below either way.
+    await rpc.advanceEpoch().catch(() => undefined);
+
+    let after = await rpc.epochInfo();
+    while (after.epoch === before.epoch || after.tick <= after.initialTick) {
+        if (Date.now() > deadline) {
+            fail(`core never left epoch ${before.epoch} after the advance request (tick ${after.tick})`);
+        }
+        await wait(500);
+        after = await rpc.epochInfo();
+    }
+
+    const transfer = async () => sendTransfer({ seed, rpcBaseUrl, rpc, destination: new Uint8Array(32).fill(1), amount: 1, tick: (await rpc.tickInfo()).tick + TX_TICK_OFFSET, confirm: true });
+    let sent = await transfer();
+    // a request that landed after the epoch number moved runs its 25 s in the new epoch, and a transfer sent meanwhile is dropped once.
+    for (let attempt = 0; attempt < 3 && !sent.included; attempt++) {
+        await wait(10_000);
+        sent = await transfer();
+    }
+    if (!sent.included) {
+        fail(`core drops transfers after an advance request that landed during the switch (epoch ${after.epoch}): ${JSON.stringify(sent)}`);
+    }
+}
+
 try {
     // the simulator lives in this process, where a request that ticks through a whole epoch would hold up its own client; it is driven directly.
     const simulatedCrossing = await crossOneEpoch(
@@ -181,7 +233,8 @@ try {
     if (JSON.stringify(simulatedCrossing.firstTickLog) !== JSON.stringify(nativeCrossing.firstTickLog)) {
         fail(`first tick log: simulator ${JSON.stringify(simulatedCrossing.firstTickLog)} != core ${JSON.stringify(nativeCrossing.firstTickLog)}`);
     }
-    console.log(`EPOCH DUAL OK — switch after the tick ${duration} past the epoch's first, hooks and first-tick log identical on both`);
+    await transfersSurviveAdvanceDuringSwitch(coreRpc);
+    console.log(`EPOCH DUAL OK — switch after the tick ${duration} past the epoch's first, hooks and first-tick log identical on both, transfers included after an advance request during the switch`);
 } finally {
     simulator.stop();
 }
