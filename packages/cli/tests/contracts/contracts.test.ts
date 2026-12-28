@@ -1,10 +1,12 @@
 // resolveContract is the single target-resolution path for call / ls / state: a name or index maps to the same contract, user entries shadowing system ones.
 import { test, expect } from "bun:test";
 import {
+    mergeContracts,
     missingContractMessage,
     notLoadedMessage,
     parseContractSlot,
     resolveContract,
+    siblingCalleeSources,
     systemAsDyn,
     systemLoaded,
     type ContractSets,
@@ -118,6 +120,22 @@ test("systemAsDyn presents a system contract as an armed registry entry", () => 
     expect(d.source).toBe("SYS_SRC");
     expect(d.functions.map((f) => f.inputType)).toEqual([1]);
     expect(d.procedures.map((p) => p.inputType)).toEqual([2]);
+});
+
+// building an idl parses a whole contract, and every call and state read merges the full catalog: only an entry's own lists may pay for it.
+test("merging the catalog into a node's list reads no system idl", () => {
+    const unread = (name: string, index: number) => ({
+        ...sys({ name, index }),
+        get idl(): never {
+            throw new Error(`the idl of ${name} was read`);
+        },
+    });
+    const { all, userCount } = mergeContracts(sets({ user: [user()], system: [unread("QX", 1), unread("QUTIL", 4)] as any }));
+
+    expect(userCount).toBe(1);
+    expect(all.map((contract) => contract.name)).toEqual(["MyToken", "QX", "QUTIL"]);
+    expect(siblingCalleeSources(all, 100).map((sibling) => sibling.slot)).toEqual([1, 4]);
+    expect(() => all[1].functions).toThrow("the idl of QX was read");
 });
 
 test("a registry the node never answered is reported as unknown, not as empty", () => {

@@ -108,8 +108,13 @@ export function systemAsDyn(contract: SystemContract): DynamicContractRegistryEn
         constructed: true,
         version: 0,
         codeHash: "",
-        functions: entries(contract.idl.functions),
-        procedures: entries(contract.idl.procedures),
+        // getters, so merging the catalog into a node's list builds no idl until an entry's are read.
+        get functions() {
+            return entries(contract.idl.functions);
+        },
+        get procedures() {
+            return entries(contract.idl.procedures);
+        },
         source: contract.source,
     };
 }

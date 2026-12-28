@@ -126,7 +126,7 @@ export function systemContracts(coreRoot: string): SystemContract[] {
     const contracts: SystemContract[] = [];
 
     if (existsSync(contractDefinitionPath)) {
-        const qpiHeader = loadQpiHeader(coreRoot);
+        let qpiHeader: string | undefined;
         const definitions = parseContractDefinitions(readFileSync(contractDefinitionPath, "utf8"));
 
         for (const description of descriptionsFromDefinitions(definitions)) {
@@ -143,6 +143,7 @@ export function systemContracts(coreRoot: string): SystemContract[] {
 
             const source = readFileSync(sourcePath, "utf8").replace(/X_MULTIPLIER/g, "1");
             const stateType = definitions.stateTypes.get(index) ?? name;
+            let idl: ContractIdl | undefined;
             contracts.push({
                 index,
                 name,
@@ -150,11 +151,12 @@ export function systemContracts(coreRoot: string): SystemContract[] {
                 stateType,
                 file,
                 source,
-                idl: extractIdl(source, name, {
-                    slot: index,
-                    qpiHeader,
-                    stateType,
-                }),
+                // parsing the idls is all the catalog costs (2 s for 31 contracts) and most callers want names only, so each is built when first read.
+                get idl() {
+                    qpiHeader ??= loadQpiHeader(coreRoot);
+                    idl ??= extractIdl(source, name, { slot: index, qpiHeader, stateType });
+                    return idl;
+                },
             });
         }
     }

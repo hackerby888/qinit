@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { buildSystemContract, systemContractClosure } from "../../src/index";
 import { generateWasmWrapperSource } from "../../src/compile/clang";
 import { systemContracts } from "../../src/contracts/system-contracts";
+import { extractIdl } from "../../src/compile/idl";
+import { loadQpiHeader } from "@qinit/compiler";
 
 const base = { contractPath: "/x/Quottery.h", slot: 2, corePath: "/core", outDir: "/out" };
 
@@ -35,6 +37,16 @@ test.skipIf(!existsSync(`${CORE}/src/contract_core/contract_def.h`))("system cat
     // contracts whose ticker == struct type still carry a matching stateType
     const qx = cat.find((c) => c.name === "QX");
     expect(qx?.stateType).toBe("QX");
+});
+
+// the catalog is asked for by nearly every command, mostly for names: a contract is parsed when its idl is read, and only once.
+test.skipIf(!existsSync(`${CORE}/src/contract_core/contract_def.h`))("the system catalog builds a contract's idl on first read, once", () => {
+    const qx = systemContracts(CORE).find((contract) => contract.name === "QX")!;
+
+    expect(typeof Object.getOwnPropertyDescriptor(qx, "idl")?.get).toBe("function");
+    const idl = qx.idl;
+    expect(qx.idl).toBe(idl);
+    expect(idl).toEqual(extractIdl(qx.source, "QX", { slot: qx.index, qpiHeader: loadQpiHeader(CORE), stateType: qx.stateType }));
 });
 
 test.skipIf(!existsSync(`${CORE}/src/contracts/QUtil.h`))("system dependency closure follows canonical slot order", () => {
