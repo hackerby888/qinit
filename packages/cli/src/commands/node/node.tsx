@@ -18,6 +18,7 @@ import {
     versionDrift,
 } from "../../ops/node";
 import { describeFault } from "../../ops/fault";
+import { nodeAbiAdvice } from "../../ops/abi-advice";
 import { invalidArgs, output, type CommandArguments } from "../../args";
 const dlLabel = (recv: number, total: number) =>
     total ? `downloading node ${(recv / 1e6).toFixed(0)}/${(total / 1e6).toFixed(0)} MB` : `downloading node ${(recv / 1e6).toFixed(0)} MB`;
@@ -91,7 +92,8 @@ export function Node({ commandArgs, subcommand }: { commandArgs: CommandArgument
                         });
                         return;
                     }
-                    const runtime = (await new LiteRpc(rpcBaseUrl).whoami()).backend;
+                    const identity = await new LiteRpc(rpcBaseUrl).whoami();
+                    const runtime = identity.backend;
                     if (st.fault) {
                         add(await describeFault(new LiteRpc(rpcBaseUrl), st.fault), false);
                     } else {
@@ -117,6 +119,9 @@ export function Node({ commandArgs, subcommand }: { commandArgs: CommandArgument
                     if (cur?.headersVersion || cur?.nodeVersion)
                         rows.push(["synced", `headers ${cur?.headersVersion ?? "—"} · node ${cur?.nodeVersion ?? "—"}`]);
                     if (versionDrift(cur)) add("⚠ headers/node version drift — run `qinit setup`", false);
+                    // the synced row is what is installed; only the node itself knows what it was started as.
+                    const staleAbi = nodeAbiAdvice(identity);
+                    if (staleAbi) add(`⚠ ${staleAbi.text}`, staleAbi.blocking ? false : undefined);
                     setS({
                         phase: "done",
                         title: st.ticking ? "node up ✓" : "node up (idle)",
@@ -126,6 +131,7 @@ export function Node({ commandArgs, subcommand }: { commandArgs: CommandArgument
                         facts: {
                             up: true,
                             runtime,
+                            abi: identity.abi ?? null,
                             ...whereFacts,
                             ticking: st.ticking,
                             fault: st.fault,
