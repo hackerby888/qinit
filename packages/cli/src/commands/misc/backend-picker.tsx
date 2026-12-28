@@ -68,13 +68,14 @@ export function BackendPicker<Backend extends string>({
         add(`✓ ${label} set: ${requested}`);
     }, []);
 
+    // every way to "done" adds one message, and it lands a render after the phase: printing before it reports ok for a refused name.
     useEffect(() => {
-        if (phase === "done") {
+        if (phase === "done" && messages.length > 0) {
             if (output.json) process.stdout.write(JSON.stringify(backendPickerJsonResult(command, active, backends, messages)) + "\n");
             const timer = setTimeout(() => exit(), 30);
             return () => clearTimeout(timer);
         }
-    }, [phase, exit]);
+    }, [phase, messages, exit]);
 
     useInput(
         (input, key) => {

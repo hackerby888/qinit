@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { CLI_TEST_TIMEOUT_MS, runCli } from "../../../../test-utils/cli";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CLI_TEST_TIMEOUT_MS, removeDirWithRetry, runCli } from "../../../../test-utils/cli";
 
 // runCli closes stdin, which is the non-TTY shape that used to leave the pickers waiting forever.
 const run = (...args: string[]) => runCli(args);
@@ -30,6 +33,36 @@ test(
             expect(result.code).toBe(1);
             expect(result.stdout).toContain("✗ unknown");
             expect(result.stdout).toContain("bogus");
+        }
+    },
+    CLI_TEST_TIMEOUT_MS,
+);
+
+// the json used to be printed before the outcome was known: ok for a wrong name, the old value for a right one
+test(
+    "a picker's json carries the outcome of the switch it was asked for",
+    async () => {
+        const configHome = mkdtempSync(join(tmpdir(), "qinit-picker-"));
+
+        try {
+            for (const [command, other] of [["runtime", "core"], ["compiler", "clang"]]) {
+                const wrong = await runCli([command, "bogus", "--json"], { env: { XDG_CONFIG_HOME: configHome } });
+                const refused = JSON.parse(wrong.stdout);
+
+                expect(wrong.code).toBe(1);
+                expect(refused.ok).toBe(false);
+                expect(refused.error).toContain(`unknown ${command} 'bogus'`);
+
+                const right = await runCli([command, other, "--json"], { env: { XDG_CONFIG_HOME: configHome } });
+                const switched = JSON.parse(right.stdout);
+
+                expect(right.code).toBe(0);
+                expect(switched.ok).toBe(true);
+                expect(switched.active).toBe(other);
+                expect(switched.lines).toEqual([`✓ ${command} set: ${other}`]);
+            }
+        } finally {
+            removeDirWithRetry(configHome);
         }
     },
     CLI_TEST_TIMEOUT_MS,
