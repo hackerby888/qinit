@@ -133,9 +133,19 @@ test("completerFor suggests only valid bit and zero-value shorthand", () => {
 test("formatContractPickerRows aligns contract metadata columns", () => {
     expect(
         formatContractPickerRows([
-            { name: "Counter", index: 29, functionCount: 1, procedureCount: 1 },
-            { name: "QX", index: 1, functionCount: 5, procedureCount: 7 },
-            { name: "QUTIL", index: 4, functionCount: 14, procedureCount: 17 },
+            { name: "Counter", index: 29, counts: { functions: 1, procedures: 1 } },
+            { name: "Exchange", index: 130, counts: { functions: 14, procedures: 17 } },
         ]),
-    ).toEqual(["Counter  [idx 29]   1 fn /  1 proc", "QX       [idx  1]   5 fn /  7 proc", "QUTIL    [idx  4]  14 fn / 17 proc"]);
+    ).toEqual(["Counter   [idx  29]   1 fn /  1 proc", "Exchange  [idx 130]  14 fn / 17 proc"]);
+});
+
+// a system contract's counts would have to be parsed out of its header, for every row, before the picker opens.
+test("formatContractPickerRows leaves the counts off a row that has none", () => {
+    expect(
+        formatContractPickerRows([
+            { name: "Counter", index: 32, counts: { functions: 1, procedures: 1 } },
+            { name: "QX", index: 1 },
+            { name: "QUTIL", index: 4 },
+        ]),
+    ).toEqual(["Counter  [idx 32]  1 fn / 1 proc", "QX       [idx  1]", "QUTIL    [idx  4]"]);
 });

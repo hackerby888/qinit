@@ -21,7 +21,6 @@ const COLS: Column[] = [
 const SYS_COLS: Column[] = [
     { header: "idx", align: "right" },
     { header: "name", max: 16 },
-    { header: "fn·proc", align: "right" },
     { header: "source", dim: true, max: 24 },
 ];
 export const stateOf = (contract: DynamicContractRegistryEntry) =>
@@ -125,7 +124,7 @@ export function Ls({ commandArgs }: { commandArgs: CommandArguments }) {
                 <Panel title={`system · ${system.length}${s.systemLoaded === false ? " · not loaded — qinit system add <name>" : ""}`} color={theme.info}>
                     <Table
                         columns={SYS_COLS}
-                        rows={system.map((c) => [String(c.index), c.name, `${c.idl.functions.length}/${c.idl.procedures.length}`, c.file])}
+                        rows={system.map((c) => [String(c.index), c.name, c.file])}
                     />
                 </Panel>
             )}

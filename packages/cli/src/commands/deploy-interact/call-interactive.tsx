@@ -14,21 +14,19 @@ export function formatContractPickerRows(
     rows: readonly {
         name: string;
         index: number;
-        functionCount: number;
-        procedureCount: number;
+        // the node sends a deployed contract's entries; a system contract's would have to be parsed out of its header, so its row carries none.
+        counts?: { functions: number; procedures: number };
     }[],
 ): string[] {
     const nameWidth = Math.max(0, ...rows.map((row) => row.name.length));
     const indexWidth = Math.max(0, ...rows.map((row) => String(row.index).length));
-    const functionWidth = Math.max(0, ...rows.map((row) => String(row.functionCount).length));
-    const procedureWidth = Math.max(0, ...rows.map((row) => String(row.procedureCount).length));
+    const functionWidth = Math.max(0, ...rows.map((row) => String(row.counts?.functions ?? "").length));
+    const procedureWidth = Math.max(0, ...rows.map((row) => String(row.counts?.procedures ?? "").length));
 
-    return rows.map(
-        (row) =>
-            `${row.name.padEnd(nameWidth)}  [idx ${String(row.index).padStart(indexWidth)}]  ` +
-            `${String(row.functionCount).padStart(functionWidth)} fn / ` +
-            `${String(row.procedureCount).padStart(procedureWidth)} proc`,
-    );
+    return rows.map((row) => {
+        const label = `${row.name.padEnd(nameWidth)}  [idx ${String(row.index).padStart(indexWidth)}]`;
+        return row.counts ? `${label}  ${String(row.counts.functions).padStart(functionWidth)} fn / ${String(row.counts.procedures).padStart(procedureWidth)} proc` : label;
+    });
 }
 
 const QPI_TYPES = ["uint64", "uint32", "uint16", "uint8", "sint64", "sint32", "sint16", "sint8", "uint128", "sint128", "id", "bit", "m256i"];
@@ -361,11 +359,10 @@ export function CallInteractive({ rpcBaseUrl, onRun }: { rpcBaseUrl: string; onR
 
     if (wizard.stage === "contract") {
         const labels = formatContractPickerRows(
-            contracts.map((contract) => ({
+            contracts.map((contract, position) => ({
                 name: nameOf(contract),
                 index: contract.index,
-                functionCount: contract.functions.length,
-                procedureCount: contract.procedures.length,
+                ...(position < userCount ? { counts: { functions: contract.functions.length, procedures: contract.procedures.length } } : {}),
             })),
         );
         const contractItems = contracts.map((contract, index) => ({

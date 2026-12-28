@@ -515,15 +515,18 @@ export function State({ commandArgs }: { commandArgs: CommandArguments }) {
     }
 
     // Same two groups the call wizard's picker shows, so both read the same way.
-    const pickerRow = (c: DynamicContractRegistryEntry): SelItem<DynamicContractRegistryEntry> => ({
-        label: `${(c.name || "—").padEnd(16)} idx ${c.index} · ${c.functions?.length ?? 0}fn/${c.procedures?.length ?? 0}proc`,
-        value: c,
-    });
+    // a system row shows no counts: reading them would parse that contract's header, for every row, before the picker opens.
+    const pickerRow =
+        (counted: boolean) =>
+        (c: DynamicContractRegistryEntry): SelItem<DynamicContractRegistryEntry> => ({
+            label: `${(c.name || "—").padEnd(16)} idx ${c.index}${counted ? ` · ${c.functions?.length ?? 0}fn/${c.procedures?.length ?? 0}proc` : ""}`,
+            value: c,
+        });
     const deployed = contracts.slice(0, userCount);
     const system = contracts.slice(userCount);
     const pickerItems: SelItem<DynamicContractRegistryEntry>[] = [
-        ...(deployed.length ? [{ label: "deployed", header: true }, ...deployed.map(pickerRow)] : []),
-        ...(system.length ? [{ label: systemLive ? "system" : "system · not loaded — qinit system add <name>", header: true }, ...system.map(pickerRow)] : []),
+        ...(deployed.length ? [{ label: "deployed", header: true }, ...deployed.map(pickerRow(true))] : []),
+        ...(system.length ? [{ label: systemLive ? "system" : "system · not loaded — qinit system add <name>", header: true }, ...system.map(pickerRow(false))] : []),
     ];
 
     return (
