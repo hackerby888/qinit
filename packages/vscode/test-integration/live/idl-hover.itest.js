@@ -1,7 +1,7 @@
 // The IDL hover is where a developer reads the index and payload for a call, so a wrong answer becomes a
 // wrong transaction. It matches the bare word under the cursor against the edited file's own IDL.
 const assert = require("node:assert");
-const { clangdRunning, open, replaceDocument, idlHoverAt, sleep } = require("../campaign-lib");
+const { clangdRunning, open, replaceDocument, patch, idlHoverAt, sleep } = require("../campaign-lib");
 
 const METER = "contracts/Meter.h";
 
@@ -38,7 +38,7 @@ suite("live — the IDL hover", function () {
     // only for functions. If a procedure's output carries fields, the hover is hiding half the payload.
     test("a procedure's output is not hidden", async () => {
         const doc = await open(METER);
-        await replaceDocument(doc, pristine.replace("struct Bump_output\n    {\n    };", "struct Bump_output\n    {\n        uint64 total;\n    };"));
+        await replaceDocument(doc, patch(pristine, "struct Bump_output\n    {\n    };", "struct Bump_output\n    {\n        uint64 total;\n    };"));
         await doc.save();
         await sleep(600);
         const bump = await idlHoverAt(doc, "PUBLIC_PROCEDURE(Bump)", "PUBLIC_PROCEDURE(".length);
@@ -50,12 +50,12 @@ suite("live — the IDL hover", function () {
     // Meter registers its own Read, the developer hovering the call site is shown Meter's index.
     test("a callee's entry does not borrow this contract's index", async () => {
         const doc = await open(METER);
-        const withCollision = pristine
-            .replace(
-                "    struct Bump_input\n    {\n    };",
-                "    struct Read_input\n    {\n    };\n    struct Read_output\n    {\n    };\n\n    PUBLIC_PROCEDURE(Read)\n    {\n        state.mut().calls += 1;\n    }\n\n    struct Bump_input\n    {\n    };",
-            )
-            .replace("        REGISTER_USER_PROCEDURE(Bump, 2);", "        REGISTER_USER_PROCEDURE(Bump, 2);\n        REGISTER_USER_PROCEDURE(Read, 3);");
+        const withRead = patch(
+            pristine,
+            "    struct Bump_input\n    {\n    };",
+            "    struct Read_input\n    {\n    };\n    struct Read_output\n    {\n    };\n\n    PUBLIC_PROCEDURE(Read)\n    {\n        state.mut().calls += 1;\n    }\n\n    struct Bump_input\n    {\n    };",
+        );
+        const withCollision = patch(withRead, "        REGISTER_USER_PROCEDURE(Bump, 2);", "        REGISTER_USER_PROCEDURE(Bump, 2);\n        REGISTER_USER_PROCEDURE(Read, 3);");
         await replaceDocument(doc, withCollision);
         await doc.save();
         await sleep(800);
@@ -78,7 +78,7 @@ suite("live — the IDL hover", function () {
     // The bare-name match reaches words that are not code at all.
     test("an entry name written in prose is not given an IDL hover", async () => {
         const doc = await open(METER);
-        await replaceDocument(doc, pristine.replace("    struct Reading\n    {", "    // Poll is mentioned here in prose.\n    struct Reading\n    {"));
+        await replaceDocument(doc, patch(pristine, "    struct Reading\n    {", "    // Poll is mentioned here in prose.\n    struct Reading\n    {"));
         await doc.save();
         await sleep(800);
 
@@ -93,7 +93,7 @@ suite("live — the IDL hover", function () {
         const doc = await open(METER);
         await replaceDocument(
             doc,
-            pristine.replace("        uint64 tick;\n        BitArray<8> flags;", "        uint64 tick;\n        uint64 Bump;\n        BitArray<8> flags;"),
+            patch(pristine, "        uint64 tick;\n        BitArray<8> flags;", "        uint64 tick;\n        uint64 Bump;\n        BitArray<8> flags;"),
         );
         await doc.save();
         await sleep(800);
