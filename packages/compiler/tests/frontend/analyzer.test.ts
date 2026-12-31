@@ -137,6 +137,16 @@ struct Contract : public ContractBase {
     expect(applyEdits(source, division!.fixes![0].edits)).toContain("QPI::div(input.left, input.right)");
 });
 
+// An editor on Windows hands the analyzer CRLF text, and the `\r` ending a line used to keep the rewrite from matching.
+test("offers the array rewrite on a CRLF line and keeps the line endings", () => {
+    const lines = ["struct Contract : public ContractBase {", "  struct StateData {", "    uint64 values[4]; // slots", "  };", "};", ""];
+    const source = lines.join("\r\n");
+    const array = qpiDiagnostics(source).find((item) => item.code === "qpi/no-brackets");
+
+    expect(array?.fixes?.[0].title).toBe("Convert to Array<T, N>");
+    expect(applyEdits(source, array!.fixes![0].edits)).toBe(source.replace("uint64 values[4];", "Array<uint64, 4> values;"));
+});
+
 test("reports registration and public interface mistakes", () => {
     const source = `
 struct Contract : public ContractBase {

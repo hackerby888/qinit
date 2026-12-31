@@ -91,7 +91,10 @@ function sourceLine(
 } {
     const start = source.lastIndexOf("\n", Math.max(0, offset - 1)) + 1;
     const newline = source.indexOf("\n", offset);
-    const end = newline < 0 ? source.length : newline;
+    const lineEnd = newline < 0 ? source.length : newline;
+    // In a CRLF file the `\r` is part of the line ending, not of the line: left in, it stops the array
+    // pattern from matching (`.` skips `\r`) and an edit to the line end would swallow it.
+    const end = lineEnd > start && source[lineEnd - 1] === "\r" ? lineEnd - 1 : lineEnd;
     return {
         start,
         end,
