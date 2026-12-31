@@ -928,7 +928,9 @@ jobs:
         run: |
           curl -fsSL -o clangd.zip \
             https://github.com/${{ env.CLANGD_REPOSITORY }}/releases/download/${{ env.CLANGD_VERSION }}/clangd-windows-${{ env.CLANGD_VERSION }}.zip
-          unzip -q clangd.zip
+          # the runner's Git Bash has no unzip; the tar that ships with Windows reads a zip.
+          /c/Windows/System32/tar.exe -xf clangd.zip
+          "clangd_${{ env.CLANGD_VERSION }}/bin/clangd.exe" --version
       - name: Integration tests (VS Code)
         env:
           # The runner image ships its own LLVM, so the pinned clangd is named instead of found on PATH.
