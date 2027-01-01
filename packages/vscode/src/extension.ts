@@ -25,6 +25,7 @@ const warned = new Set<string>();
 const restartingRoots = new Set<string>();
 const pendingRefreshRoots = new Set<string>();
 const filteredClients = new WeakSet<object>();
+let restartedClangd = false;
 // The prefix header clangd is using for the active contract: the root of the allowed-identifier walk.
 let contractPrefixPath: string | undefined;
 let contractCorePath: string | undefined;
@@ -159,11 +160,12 @@ async function memberCompletions(
     position: vscode.Position,
     linePrefix: string,
     items: readonly vscode.CompletionItem[],
+    semaReady: boolean,
     token: vscode.CancellationToken,
     out: vscode.OutputChannel,
 ): Promise<vscode.CompletionItem[]> {
     const kept = items.filter((item) => keepMemberLabel(labelOf(item), typedPrefix(linePrefix)));
-    if (!answeredWithoutSema(items.map((item) => item.kind))) return kept;
+    if (semaReady && !answeredWithoutSema(items.map((item) => item.kind))) return kept;
 
     const fallback = await fallbackMemberCompletions(doc, position, linePrefix, token, out);
     return fallback.length > 0 ? fallback : kept;
@@ -175,6 +177,7 @@ async function filterCompletions(
     position: vscode.Position,
     result: CompletionResult,
     core: string,
+    semaReady: boolean,
     token: vscode.CancellationToken,
     out: vscode.OutputChannel,
 ): Promise<CompletionResult> {
@@ -193,7 +196,7 @@ async function filterCompletions(
     // A gtest may write std:: and the gtest macros, so only the member step applies — narrowing it to the QPI surface would hide what it needs.
     if (isTestDoc(doc)) {
         if (scope.kind !== "member") return result;
-        const members = await memberCompletions(doc, position, linePrefix, items, token, out);
+        const members = await memberCompletions(doc, position, linePrefix, items, semaReady, token, out);
         return new vscode.CompletionList(members, incomplete);
     }
 
@@ -204,7 +207,7 @@ async function filterCompletions(
     let kept: vscode.CompletionItem[];
 
     if (scope.kind === "member") {
-        kept = await memberCompletions(doc, position, linePrefix, items, token, out);
+        kept = await memberCompletions(doc, position, linePrefix, items, semaReady, token, out);
     } else if (scope.kind === "qualified") {
         kept = keepQualifiedScope(scope.qualifier, allowed, documentNames)
             ? items.filter((item) => keepMemberLabel(labelOf(item), typedPrefix(linePrefix)))
@@ -238,6 +241,7 @@ interface ClangdApi {
                 token: vscode.CancellationToken,
                 next: (...args: any[]) => Promise<CompletionResult>,
             ) => Promise<CompletionResult>;
+            handleDiagnostics?: (uri: vscode.Uri, diagnostics: vscode.Diagnostic[], next: (uri: vscode.Uri, diagnostics: vscode.Diagnostic[]) => void) => void;
         };
     };
 }
@@ -251,11 +255,24 @@ function ensureCompletionFilter(core: string | undefined, out: vscode.OutputChan
     if (!client || !middleware) return false;
     if (filteredClients.has(client)) return true;
 
+    // clangd reports on a file only once it has built the file's ast, and until then it answers from the file's words and its index.
+    // a client that was already up may have reported before this hook, so its open documents count as reported.
+    const reported = new WeakSet<vscode.TextDocument>();
+    if (!restartedClangd) vscode.workspace.textDocuments.forEach((open) => reported.add(open));
+    const innerDiagnostics = middleware.handleDiagnostics;
+    middleware.handleDiagnostics = (uri, diagnostics, next) => {
+        const open = vscode.workspace.textDocuments.find((candidate) => candidate.uri.toString() === uri.toString());
+        if (open) reported.add(open);
+        return innerDiagnostics ? innerDiagnostics(uri, diagnostics, next) : next(uri, diagnostics);
+    };
+
     const inner = middleware.provideCompletionItem;
     middleware.provideCompletionItem = async (doc, position, context, token, next) => {
+        // read before asking: an answer clangd computed with no ast can arrive after its first report on the file.
+        const semaReady = reported.has(doc);
         const result = inner ? await inner(doc, position, context, token, next) : await next(doc, position, context, token);
         try {
-            return await filterCompletions(doc, position, result, contractCorePath ?? initialCore, token, out);
+            return await filterCompletions(doc, position, result, contractCorePath ?? initialCore, semaReady, token, out);
         } catch (error: any) {
             out.appendLine(`completion filter skipped: ${String(error?.message ?? error)}`);
             return result;
@@ -311,6 +328,7 @@ function refreshClangd(root: string, out: vscode.OutputChannel, core?: string): 
         // A client that never came up reads the finished database when it starts, so leave it alone.
         if (settled) {
             try {
+                restartedClangd = true;
                 await vscode.commands.executeCommand("clangd.restart");
                 out.appendLine("clangd restarted with QPI configuration");
             } catch (error: any) {
@@ -319,6 +337,7 @@ function refreshClangd(root: string, out: vscode.OutputChannel, core?: string): 
         }
         restartingRoots.delete(root);
         scheduleCompletionFilter(core, out);
+        restartedClangd = false;
 
         if (pendingRefreshRoots.delete(root)) {
             refreshClangd(root, out, core);

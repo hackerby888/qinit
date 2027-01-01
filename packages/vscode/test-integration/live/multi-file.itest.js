@@ -1,7 +1,9 @@
 // One file open is not the state a developer is in. `contractPrefixPath` is a module global set by whichever
 // contract was last regenerated, and switching tabs fires no open event — so these measure what survives.
 const assert = require("node:assert");
-const { clangdRunning, open, completionLabels, resolvedMemberLabels, stableLabels, sleep } = require("../campaign-lib");
+const fs = require("node:fs");
+const vscode = require("vscode");
+const { clangdClient, clangdRunning, open, wsUri, labelOf, completionItems, completionLabels, resolvedMemberLabels, stableLabels, sleep } = require("../campaign-lib");
 
 const METER = "contracts/Meter.h";
 const FEED = "contracts/Feed.h";
@@ -117,5 +119,36 @@ suite("live — several contracts open at once", function () {
         const worst = Math.max(...timings);
         console.log(`    warm completion with 2 contracts open -> ${timings.join(", ")} ms (worst ${worst})`);
         assert.ok(worst < 500, `warm completion should stay under 500 ms, worst was ${worst} ms`);
+    });
+
+    // a contract opened for the first time makes the extension restart clangd, and a clangd with no ast yet answers from the file's words and its index.
+    test("a member list stays the receiver's members while clangd restarts for a new contract", async () => {
+        const feed = await open(FEED);
+        const line = "output.sample = state.get().recent.get(input.index);";
+        const warm = await resolvedMemberLabels(feed, line, "output.");
+        assert.ok(warm.settled, `baseline must resolve first, got [${warm.labels.slice(0, 8).join(", ")}]`);
+
+        const added = `contracts/Gate${Date.now() % 100000}.h`;
+        const name = added.slice("contracts/".length, -".h".length);
+        fs.writeFileSync(wsUri(added).fsPath, feed.getText().replace(/\bFeed2\b/g, `${name}2`).replace(/\bFeed\b/g, name));
+        const before = clangdClient();
+        const foreign = [];
+        let restartedAt = 0;
+        try {
+            await open(added);
+            const deadline = Date.now() + 45000;
+            while (Date.now() < deadline && (!restartedAt || Date.now() < restartedAt + 6000)) {
+                if (!restartedAt && clangdClient() !== before) restartedAt = Date.now();
+                const items = await completionItems(feed, line, "output.");
+                // with no client up the editor offers the file's words itself, every one a text item, and the extension is not asked.
+                const editorWords = items.every((item) => item.kind === vscode.CompletionItemKind.Text);
+                if (!editorWords) foreign.push(...items.map(labelOf).filter((label) => !warm.labels.includes(label)));
+                await sleep(30);
+            }
+        } finally {
+            fs.rmSync(wsUri(added).fsPath, { force: true });
+        }
+        assert.ok(restartedAt, "opening a contract for the first time should restart clangd");
+        assert.deepStrictEqual([...new Set(foreign)].slice(0, 8), [], "only the receiver's members may be offered");
     });
 });
