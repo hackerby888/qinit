@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { generateClangdConfig } from "../../src/clangd-config";
 import {
+    answeredWithoutSema,
     completionScope,
     documentIdentifiers,
     keepCompletionLabel,
@@ -189,6 +190,20 @@ test("member lists lose the reserved names, the operators and the destructor", (
     expect(keepMemberLabel(" ~Get_input()")).toBe(false);
     // A member is only an operator when the word ends there.
     expect(keepMemberLabel(" operatorCount")).toBe(true);
+});
+
+// a slow runner caught clangd between a restart and its first ast: the member list was the file's words plus index symbols, and only an all-text list reached the compiler.
+test("a list with one text item is clangd answering without sema", () => {
+    const TEXT = 0;
+    const METHOD = 1;
+    const FIELD = 4;
+    const CLASS = 6;
+
+    expect(answeredWithoutSema([])).toBe(true);
+    expect(answeredWithoutSema([TEXT, TEXT])).toBe(true);
+    expect(answeredWithoutSema([TEXT, CLASS, METHOD])).toBe(true);
+    expect(answeredWithoutSema([undefined, FIELD])).toBe(true);
+    expect(answeredWithoutSema([FIELD, METHOD])).toBe(false);
 });
 
 test("document identifiers cover what the author already wrote", () => {

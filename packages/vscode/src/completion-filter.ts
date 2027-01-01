@@ -165,6 +165,14 @@ export function keepMemberLabel(label: string, typedPrefix?: string): boolean {
     return !name.startsWith("__") && !!typedPrefix?.startsWith("_");
 }
 
+const TEXT_ITEM_KIND = 0; // vscode.CompletionItemKind.Text, spelled here to keep this module free of the editor api
+
+// a member list from sema holds no text item, so one marks the list as answered from the file's words and the index, with no ast.
+// the reverse does not hold: clangd keeps its best 100 items, and the words can all rank below index symbols.
+export function answeredWithoutSema(kinds: readonly (number | undefined)[]): boolean {
+    return kinds.length === 0 || kinds.some((kind) => kind === undefined || kind === TEXT_ITEM_KIND);
+}
+
 // Whether a `<qualifier>::` list is worth showing: the author's own types qualify through the document, but a blocked namespace stays blocked.
 export function keepQualifiedScope(qualifier: string, allowed: ReadonlySet<string>, documentNames: ReadonlySet<string>): boolean {
     if (NON_QPI_NAMESPACES.has(qualifier)) {

@@ -6,6 +6,7 @@ import { loadConfigSafe } from "@qinit/core/project";
 import { QpiCodeActions } from "./codeactions";
 import { generateClangdConfig, generateTestClangdConfig } from "./clangd-config";
 import {
+    answeredWithoutSema,
     completionScope,
     documentIdentifiers,
     keepCompletionLabel,
@@ -162,8 +163,7 @@ async function memberCompletions(
     out: vscode.OutputChannel,
 ): Promise<vscode.CompletionItem[]> {
     const kept = items.filter((item) => keepMemberLabel(labelOf(item), typedPrefix(linePrefix)));
-    const unresolved = items.length === 0 || items.every((item) => item.kind === undefined || item.kind === vscode.CompletionItemKind.Text);
-    if (!unresolved) return kept;
+    if (!answeredWithoutSema(items.map((item) => item.kind))) return kept;
 
     const fallback = await fallbackMemberCompletions(doc, position, linePrefix, token, out);
     return fallback.length > 0 ? fallback : kept;

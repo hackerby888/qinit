@@ -151,14 +151,15 @@ async function stableLabels(doc, marker, upto, { samples = 3, minimum = 20, time
     let common = null;
     let warm = 0;
     for (let i = 0; i < samples; i++) {
+        // a text item means clangd's own answer is not in yet: the editor offers the file's words while the client restarts, and clangd does until its first ast.
         const settled = await settle(
-            () => completionLabels(doc, marker, upto),
-            (labels) => labels.length >= minimum,
+            () => completionItems(doc, marker, upto),
+            (items) => items.length >= minimum && !items.some((item) => item.kind === undefined || item.kind === vscode.CompletionItemKind.Text),
             { timeout, interval: 300 },
         );
         if (!settled.settled) continue;
         warm++;
-        const labels = new Set(settled.value);
+        const labels = new Set(settled.value.map(labelOf));
         common = common === null ? labels : new Set([...common].filter((label) => labels.has(label)));
         await sleep(150);
     }
