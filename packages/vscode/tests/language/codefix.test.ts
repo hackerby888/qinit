@@ -88,6 +88,32 @@ test("division fix declines unsafe shapes", () => {
     expect(fixFor("x = state.get().n / 2;", "qpi/no-division")).toBeNull();
 });
 
+// VS Code on Windows hands the analyzer CRLF text. A line fix must then be the LF answer with its line endings
+// swapped, and a fix that is declined on LF must stay declined.
+test("a CRLF file gets the same array and safe-math fixes as an LF file", () => {
+    const crlf = (text: string) => text.replace(/\n/g, "\r\n");
+    const cases: Array<[line: string, code: string, offered: boolean]> = [
+        ["uint64 cells[8];", "qpi/no-brackets", true],
+        ["uint64 a[4]; // count", "qpi/no-brackets", true],
+        ["id owners[CAP];", "qpi/no-brackets", true],
+        ["uint64 slots[6];", "qpi/no-brackets", false],
+        ["uint64 a, b[4];", "qpi/no-brackets", false],
+        ["locals.r = a / b;", "qpi/no-division", true],
+        ["locals.r = a % b;", "qpi/no-modulo", true],
+        ["locals.v = input.amt / 100;", "qpi/no-division", false],
+    ];
+
+    for (const [line, code, offered] of cases) {
+        const source = `struct Probe\n{\n    ${line}\n    uint64 after;\n};\n`;
+        const expected = applyFix(source, code);
+
+        expect(expected !== null).toBe(offered);
+        expect(applyFix(crlf(source), code)).toBe(expected === null ? null : crlf(expected));
+    }
+
+    expect(applyFix("uint64 cells[8];\r\n", "qpi/no-brackets")).toBe("Array<uint64, 8> cells;\r\n");
+});
+
 test("moves a local into a new _WITH_LOCALS struct", () => {
     const source = wrap("        uint64 x;\n        x = input.amount;\n        state.mut().total += x;");
     const output = applyFix(source, "qpi/stack-local")!;

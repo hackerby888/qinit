@@ -61,6 +61,18 @@ async function replaceDocument(doc, source) {
     assert.ok(await vscode.workspace.applyEdit(edit), `failed to edit ${doc.fileName}`);
 }
 
+/**
+ * `source` with the first `search` replaced. Both texts are written with `\n` and applied in the line ending
+ * `source` has, so a CRLF checkout is patched like an LF one; a `search` that is not there fails right here.
+ */
+function patch(source, search, replacement) {
+    const eol = source.includes("\r\n") ? "\r\n" : "\n";
+    const needle = search.replace(/\n/g, eol);
+    const at = source.indexOf(needle);
+    assert.ok(at >= 0, `fixture text to patch is missing: ${JSON.stringify(search)}`);
+    return source.slice(0, at) + replacement.replace(/\n/g, eol) + source.slice(at + needle.length);
+}
+
 const labelOf = (item) => (typeof item.label === "string" ? item.label : item.label.label).trim();
 
 /**
@@ -171,6 +183,7 @@ module.exports = {
     wsUri,
     open,
     replaceDocument,
+    patch,
     labelOf,
     completionItems,
     completionLabels,

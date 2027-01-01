@@ -868,3 +868,83 @@ jobs:
             echo "::error::failed suites:$failed"
             exit 1
           fi
+
+  # The same four suites on a default Git for Windows checkout, where every source file is CRLF. A Linux-only
+  # run cannot see a quick fix that never matches a CRLF line, or a test that only patches LF text.
+  vscode-it-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out with CRLF line endings
+        run: git config --global core.autocrlf true
+      - uses: actions/checkout@v4
+      - name: Confirm the fixtures are CRLF
+        run: |
+          if [ "$(tr -cd '\r' < packages/vscode/test-fixtures/live/contracts/Meter.h | wc -c)" -eq 0 ]; then
+            echo "::error::the fixtures were checked out with LF, so this job would not test CRLF"
+            exit 1
+          fi
+      - name: Preserve core source line endings
+        run: git config --global core.autocrlf false
+      - name: Resolve pinned core
+        id: core
+        # jq.exe writes CRLF, and the `\r` would end up inside the output value.
+        run: |
+          echo "repository=$(jq -r .coreLite.repository config/repositories.json | tr -d '\r')" >> "$GITHUB_OUTPUT"
+          echo "commit=$(jq -r .coreCommit packages/compiler/core-snapshot.json | tr -d '\r')" >> "$GITHUB_OUTPUT"
+      - name: Checkout pinned core-lite
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.core.outputs.repository }}
+          ref: ${{ steps.core.outputs.commit }}
+          path: core
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install
+      - name: Cache wasi-sdk
+        id: wasisdk
+        uses: actions/cache@v4
+        with:
+          path: wasi-sdk
+          key: wasi-sdk-${{ env.WASI_SDK_ASSET_VERSION }}-x86_64-windows
+      - name: Fetch ${{ env.WASI_SDK_RELEASE_TAG }}
+        if: steps.wasisdk.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o wasi-sdk.tar.gz \
+            https://github.com/${{ env.WASI_SDK_REPOSITORY }}/releases/download/${{ env.WASI_SDK_RELEASE_TAG }}/wasi-sdk-${{ env.WASI_SDK_ASSET_VERSION }}-x86_64-windows.tar.gz
+          mkdir -p wasi-sdk
+          tar -xzf wasi-sdk.tar.gz -C wasi-sdk --strip-components=1
+      - name: Prepare bundled headers
+        env:
+          QINIT_CORE: ${{ github.workspace }}\core
+          WASM_CLANG: ${{ github.workspace }}\wasi-sdk\bin\clang++.exe
+          WASI_SYSROOT: ${{ github.workspace }}\wasi-sdk\share\wasi-sysroot
+        run: bun run --filter qpi-vscode prepare:headers
+      - name: Install clangd ${{ env.CLANGD_VERSION }}
+        run: |
+          curl -fsSL -o clangd.zip \
+            https://github.com/${{ env.CLANGD_REPOSITORY }}/releases/download/${{ env.CLANGD_VERSION }}/clangd-windows-${{ env.CLANGD_VERSION }}.zip
+          # the runner's Git Bash has no unzip; the tar that ships with Windows reads a zip.
+          /c/Windows/System32/tar.exe -xf clangd.zip
+          "clangd_${{ env.CLANGD_VERSION }}/bin/clangd.exe" --version
+      - name: Integration tests (VS Code)
+        env:
+          # The runner image ships its own LLVM, so the pinned clangd is named instead of found on PATH.
+          CLANGD: ${{ github.workspace }}\clangd_${{ env.CLANGD_VERSION }}\bin\clangd.exe
+          # The member-completion clang fallback pairs clang with the sysroot it was shipped with.
+          WASM_CLANG: ${{ github.workspace }}\wasi-sdk\bin\clang++.exe
+          WASI_SYSROOT: ${{ github.workspace }}\wasi-sdk\share\wasi-sysroot
+        # every suite runs even after one fails, so one push reports all of them.
+        run: |
+          failed=""
+          for suite in int campaign xross live; do
+            bun run --filter qpi-vscode "test:$suite" || failed="$failed $suite"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::failed suites:$failed"
+            exit 1
+          fi

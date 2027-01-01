@@ -2,7 +2,7 @@
 // hidden until the underscore is typed, a gtest is not narrowed to the QPI surface, and `CC_*` is whitelisted.
 const assert = require("node:assert");
 const vscode = require("vscode");
-const { clangdRunning, open, replaceDocument, completionLabels, resolvedMemberLabels, settle, sleep } = require("../campaign-lib");
+const { clangdRunning, open, replaceDocument, patch, completionLabels, resolvedMemberLabels, settle, sleep } = require("../campaign-lib");
 
 const DESK = "contracts/Desk.h";
 const DESK_TEST = "Desk.test.cpp";
@@ -33,7 +33,7 @@ suite("campaign — the allowed-identifier set", function () {
     /** Writes `line` into the Read body and returns the document, so a probe can complete on real text. */
     async function withLine(line) {
         const doc = await open(DESK);
-        await replaceDocument(doc, pristine.replace(ANCHOR, `${ANCHOR}\n${line}`));
+        await replaceDocument(doc, patch(pristine, ANCHOR, `${ANCHOR}\n${line}`));
         await sleep(700);
         return doc;
     }
@@ -42,12 +42,12 @@ suite("campaign — the allowed-identifier set", function () {
     // typed. `completionItems` advances a cursor rather than typing, so the buffer must hold `locals.note._type`.
     test("a `_`-led member is hidden until the underscore is typed", async () => {
         const doc = await open(DESK);
-        const withLog = pristine
-            .replace(
-                "    struct Read_locals\n    {",
-                "    struct Noted\n    {\n        uint64 amount;\n        uint8 _type;\n    };\n\n    struct Read_locals\n    {\n        Noted note;",
-            )
-            .replace(ANCHOR, `${ANCHOR}\n        locals.note._type = 0;`);
+        const withStruct = patch(
+            pristine,
+            "    struct Read_locals\n    {",
+            "    struct Noted\n    {\n        uint64 amount;\n        uint8 _type;\n    };\n\n    struct Read_locals\n    {\n        Noted note;",
+        );
+        const withLog = patch(withStruct, ANCHOR, `${ANCHOR}\n        locals.note._type = 0;`);
         await replaceDocument(doc, withLog);
         await sleep(900);
 
