@@ -17,9 +17,19 @@ const json = (data: unknown, status = 200): Response =>
         headers: { "content-type": "application/json" },
     });
 
+interface RouteBox {
+    handle: ((request: Request) => Promise<Response>) | null;
+}
+
+// bun never frees a stopped server's fetch handler, so the handler holds only this box and stop() empties it: the node behind it can then be collected.
+function forwardTo(box: RouteBox): (request: Request) => Response | Promise<Response> {
+    return (request) => box.handle?.(request) ?? json({ code: 503, message: "node stopped" }, 503);
+}
+
 export class EngineServer {
     readonly engine: VirtualNode;
     private server: ReturnType<typeof Bun.serve> | null = null;
+    private readonly routes: RouteBox = { handle: null };
     private readonly ticker: NodeTicker;
     private peer: PeerServer | null = null;
     private tickMs = 50;
@@ -436,36 +446,34 @@ export class EngineServer {
             engine.sim.bootstrapEpoch(1);
         }
 
-        const server = Bun.serve({
-            port,
-            idleTimeout: 60,
-            fetch: async (request: Request): Promise<Response> => {
-                const url = new URL(request.url);
-                const path = url.pathname;
+        this.routes.handle = async (request: Request): Promise<Response> => {
+            const url = new URL(request.url);
+            const path = url.pathname;
 
-                try {
-                    for (const route of this.routeGroups) {
-                        const response = await route(request, url);
-                        if (response) {
-                            return response;
-                        }
+            try {
+                for (const route of this.routeGroups) {
+                    const response = await route(request, url);
+                    if (response) {
+                        return response;
                     }
-
-                    return json({ code: 404, message: "no engine route: " + path }, 404);
-                } catch (error) {
-                    const message = String((error as Error)?.message ?? error);
-                    // a malformed identity or a broken escape is the caller's input, not the node's failure
-                    const badInput = error instanceof URIError || (error as { code?: string })?.code === "INVALID_IDENTITY";
-                    const status = error instanceof EngineFaultedError ? 503 : badInput ? 400 : 500;
-
-                    if (status === 503) {
-                        this.ticker.stop();
-                    }
-
-                    return json({ code: status, message }, status);
                 }
-            },
-        });
+
+                return json({ code: 404, message: "no engine route: " + path }, 404);
+            } catch (error) {
+                const message = String((error as Error)?.message ?? error);
+                // a malformed identity or a broken escape is the caller's input, not the node's failure
+                const badInput = error instanceof URIError || (error as { code?: string })?.code === "INVALID_IDENTITY";
+                const status = error instanceof EngineFaultedError ? 503 : badInput ? 400 : 500;
+
+                if (status === 503) {
+                    this.ticker.stop();
+                }
+
+                return json({ code: status, message }, status);
+            }
+        };
+
+        const server = Bun.serve({ port, idleTimeout: 60, fetch: forwardTo(this.routes) });
 
         this.server = server;
         let boundPeerPort: number | undefined;
@@ -491,6 +499,7 @@ export class EngineServer {
         }
 
         this.ticker.stop();
+        this.routes.handle = null;
 
         if (this.server) {
             this.server.stop(true);

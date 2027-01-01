@@ -581,3 +581,20 @@ test("/tx-status answers 404 for a tick the history window no longer holds", asy
         handle.stop();
     }
 });
+
+// bun keeps a stopped server's fetch handler for good; a handler that reached the node kept every node a test run had started, 13 GB of wasm memory after the cli suite.
+test("a stopped server lets go of its node", async () => {
+    const nodes: WeakRef<VirtualNode>[] = [];
+    for (let index = 0; index < 4; index++) {
+        const { base, stop, engine } = await serve();
+        await fetch(`${base}/tick-info`);
+        nodes.push(new WeakRef(engine));
+        stop();
+    }
+
+    await Bun.sleep(10);
+    Bun.gc(true);
+
+    // the collector reads the stack conservatively, so a stale slot may still name the last node
+    expect(nodes.filter((node) => node.deref() !== undefined).length).toBeLessThanOrEqual(1);
+});
