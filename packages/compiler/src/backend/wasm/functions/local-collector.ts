@@ -1,5 +1,5 @@
 import { AstKind, UnsupportedFeature, WatNodeType, type WatValueType } from "../../../shared/enums";
-import { SCALAR_SIZE, C_SCALAR_NAMES } from "../abi/tables";
+import { AUTHORITATIVE_NAMESPACES, SCALAR_SIZE, C_SCALAR_NAMES } from "../abi/tables";
 import { contextLeaves, isAutoType, memberCallReturnType, resolveAliasType, valueTypeName } from "../expressions/conversions";
 import { adviseUnsupported, reportUnsupported } from "../../../semantics/unsupported";
 import { collectInnerNames } from "../../../semantics/declaration-index";
@@ -106,7 +106,9 @@ export function collectFunctionLocals(statement: Statement, context: FunctionEmi
                 ) {
                     context.programAnalysis.error(`unknown type '${dType.name}' in declaration of '${variableDeclaration.name}'`, statement.span.line);
                 }
-                if (dType.kind === AstKind.NAME && C_SCALAR_NAMES.has(dType.name)) {
+                // A body from core keeps core's spelling: the author cannot change it, and its line is the header's, not theirs.
+                const inCoreSource = AUTHORITATIVE_NAMESPACES.has(context.sourceNamespace?.split("::")[0] ?? "");
+                if (dType.kind === AstKind.NAME && C_SCALAR_NAMES.has(dType.name) && !inCoreSource) {
                     adviseUnsupported(context.programAnalysis, UnsupportedFeature.NATIVE_C_SCALAR, statement.span.line, dType.name);
                 }
                 // Store aggregate locals in allocated slots referenced by i32 locals.

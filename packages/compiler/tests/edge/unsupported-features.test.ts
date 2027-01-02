@@ -100,6 +100,51 @@ describe.skipIf(!HAS_CORE)("native C scalar types are advisory, not fatal", () =
 
         expect(new Set(messages).size).toBe(messages.length);
     });
+
+    // Collection::add declares an `int` local in core's own source; only the author's spelling is theirs to change.
+    test("reports the author's native C local, not the one inside core's Collection::add", async () => {
+        const source = `
+using namespace QPI;
+
+struct CONTRACT_STATE2_TYPE {};
+
+struct CONTRACT_STATE_TYPE : public ContractBase {
+  struct StateData {
+    Collection<uint64, 16> queue;
+  };
+
+  struct Push_input {
+    uint64 seed;
+  };
+  struct Push_output {
+    sint64 index;
+  };
+  PUBLIC_PROCEDURE(Push)
+  {
+    int own = 1;
+    output.index = state.mut().queue.add(qpi.invocator(), input.seed, own);
+  }
+
+  REGISTER_USER_FUNCTIONS_AND_PROCEDURES()
+  {
+    REGISTER_USER_PROCEDURE(Push, 1);
+  }
+};
+`;
+        const result = await compileContractWithTypeScript({
+            source,
+            contractName: "CollectionAdviceProbe",
+            slot: 28,
+            qpiHeader: HEADERS(),
+        });
+
+        const errors = result.diagnostics.filter((diagnostic) => diagnostic.severity === DiagnosticSeverity.ERROR);
+        const advisories = result.diagnostics.filter((diagnostic) => /non-canonical native C type/.test(diagnostic.message));
+        const ownLine = source.split("\n").findIndex((line) => line.includes("int own")) + 1;
+
+        expect(errors).toEqual([]);
+        expect(advisories.map((diagnostic) => diagnostic.span.line)).toEqual([ownLine]);
+    });
 });
 
 // A destructor body never runs: no scope-exit lowering exists, and both declaration indexes drop `~`-named functions outright.
