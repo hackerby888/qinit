@@ -1,0 +1,4 @@
+# The root bunfig.toml is only read from the root; this keeps `bun test` working from this package too.
+[test]
+coverage = false
+preload = ["../../test-utils/small-arena-fixtures.ts"]

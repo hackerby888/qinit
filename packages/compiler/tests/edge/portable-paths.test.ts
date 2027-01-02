@@ -13,6 +13,8 @@ function sourceFiles(directory: string): string[] {
     const files: string[] = [];
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
         if (IGNORED_DIRECTORIES.includes(entry.name) || entry.name.startsWith("build-")) continue;
+        // a compile database is generated for the checkout it sits in, so its paths are absolute by design.
+        if (entry.name === "compile_commands.json") continue;
         const path = join(directory, entry.name);
         if (entry.isDirectory()) files.push(...sourceFiles(path));
         else if (TEXT_EXTENSIONS.has(extname(entry.name))) files.push(path);

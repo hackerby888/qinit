@@ -1,6 +1,6 @@
 // A name the compiler cannot resolve is a compile error, never a guessed size or a guessed constant.
 import { DiagnosticSeverity } from "../../src/shared/enums";
-import { CORE_PATH, HAS_CORE } from "../../../../test-utils/paths";
+import { CORE_PATH, HAS_CORE, QINIT_ROOT } from "../../../../test-utils/paths";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { QubicSimulator } from "@qinit/engine";
 import { initK12 } from "@qinit/core";
@@ -80,7 +80,7 @@ describe.skipIf(!HAS_CORE)("names the contract never declares", () => {
 
     test("a type owned by another contract needs that contract's source to build", async () => {
         const source = withLocalOf("Counter::Get_output");
-        const counterSource = readFileSync(resolve("fixtures/Counter.h"), "utf8");
+        const counterSource = readFileSync(resolve(QINIT_ROOT, "fixtures/Counter.h"), "utf8");
         const counter = await compileContractWithTypeScript({
             source: counterSource,
             contractName: "Counter",
