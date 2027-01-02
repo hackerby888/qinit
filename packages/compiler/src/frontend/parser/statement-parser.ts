@@ -115,7 +115,7 @@ export class StatementParser {
         ) {
             const declaration = this.parseLocalDeclaration();
             if (declaration) {
-                return this.declarationStatement(declaration, this.parser.state.peek().span);
+                return this.declarationStatement(declaration, declaration.span ?? this.parser.state.peek().span);
             }
         }
         // Expression statement
