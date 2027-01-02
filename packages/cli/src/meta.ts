@@ -417,7 +417,7 @@ const commandMeta = {
         usage: "install [--vsix <path>] [--editor <cmd>]",
         options: [
             stringOption("vsix", "<path>", "local extension package (default: the latest published build)"),
-            stringOption("editor", "<cmd>", "editor command: code, cursor, windsurf, or codium"),
+            stringOption("editor", "<cmd>", "editor command: code, cursor, windsurf, or codium (default: asks when several are installed)"),
         ],
     },
 

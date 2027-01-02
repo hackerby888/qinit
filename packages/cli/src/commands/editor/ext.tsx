@@ -1,12 +1,21 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Box, Text, useApp } from "ink";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { downloadExtension } from "@qinit/core";
-import { Header, Panel, KV, theme } from "../../ui";
+import { Header, Panel, KV, Select, theme } from "../../ui";
 import { output, type CommandArguments } from "../../args";
 
 const EDITORS = ["code", "cursor", "windsurf", "codium"];
+const EDITOR_NAMES: Record<string, string> = { code: "VS Code", cursor: "Cursor", windsurf: "Windsurf", codium: "VSCodium" };
+
+/** The editor command to install into: null when several are installed and a terminal is there to ask in. */
+export function editorChoice(requested: string | undefined, found: readonly string[], interactive: boolean): string | null {
+    if (requested) {
+        return requested;
+    }
+    return found.length > 1 && interactive ? null : (found[0] ?? "");
+}
 
 interface Result {
     ok: boolean;
@@ -22,8 +31,13 @@ export function Ext({ commandArgs }: { commandArgs: CommandArguments }) {
     const vsix = commandArgs.get("vsix");
     const [busy, setBusy] = useState("installing");
     const [r, setR] = useState<Result | null>(null);
+    const found = useMemo(() => EDITORS.filter((candidate) => Bun.which(candidate)), []);
+    // a script or a pipe cannot answer a picker, so it keeps getting the first editor found.
+    const interactive = Boolean(process.stdin.isTTY) && !output.json;
+    const [chosenEditor, setChosenEditor] = useState(() => (sub === "install" ? editorChoice(editor, found, interactive) : ""));
 
     useEffect(() => {
+        if (chosenEditor === null) return;
         (async () => {
             if (sub !== "install") {
                 setR({
@@ -33,7 +47,7 @@ export function Ext({ commandArgs }: { commandArgs: CommandArguments }) {
                 });
                 return;
             }
-            const editorCmd = editor || EDITORS.find((e) => Bun.which(e)) || "";
+            const editorCmd = chosenEditor;
             const editorPath = (editorCmd && Bun.which(editorCmd)) || editorCmd;
             if (!editorCmd || !editorPath) {
                 setR({
@@ -80,7 +94,7 @@ export function Ext({ commandArgs }: { commandArgs: CommandArguments }) {
                 note: ok ? "Open a QPI contract header to start using IntelliSense and diagnostics." : log.split("\n").slice(0, 6).join("\n"),
             });
         })();
-    }, []);
+    }, [chosenEditor]);
 
     useEffect(() => {
         if (!r) return;
@@ -91,6 +105,18 @@ export function Ext({ commandArgs }: { commandArgs: CommandArguments }) {
     }, [r]);
 
     if (output.json) return null;
+    if (chosenEditor === null)
+        return (
+            <Box flexDirection="column">
+                <Header cmd="ext" />
+                <Select
+                    label="Install the extension into"
+                    items={found.map((command) => ({ label: `${EDITOR_NAMES[command]} (${command})`, value: command }))}
+                    onSelect={setChosenEditor}
+                    onCancel={() => exit()}
+                />
+            </Box>
+        );
     if (!r)
         return (
             <Box flexDirection="column">

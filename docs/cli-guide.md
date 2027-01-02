@@ -2059,6 +2059,10 @@ checked against the release's `SHA256SUMS`, kept at
 `~/.cache/qinit/downloads/qpi-vscode.vsix`, and downloaded again only when the
 published checksum changes. `--vsix <path>` installs a local package instead.
 
+With several supported editors installed and no `--editor`, it asks which one to
+install into. A script has no terminal to answer in, so there, and with `--json`,
+the first one found gets it.
+
 ## 14. Testing commands are two different systems
 
 `qinit test` and `qinit gtest` should not be treated as alternate UIs over the
